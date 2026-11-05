@@ -277,7 +277,9 @@ async def test_generate_sends_speaker_to_the_model(tmp_path):
         message, "You're quiet tonight.",
         speaker="Elara", addressees=[],
     )
-    assert reply == "I'm here, Elara."
+    # Tag fix (2026-11-05, 11:05 ET): a reply to Elara opens with
+    # her tag — the model must never tag itself instead.
+    assert reply == "@Elara I'm here, Elara."
     user_msgs = [msg for msg in seen["messages"] if msg["role"] == "user"]
     assert len(user_msgs) == 1
     assert user_msgs[0]["content"] == "Elara: You're quiet tonight."

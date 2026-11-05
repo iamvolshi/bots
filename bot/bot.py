@@ -59,7 +59,7 @@ from discord.ext import tasks
 
 from .config import Config
 from .engines import EngineContext, EngineLoop
-from .known_persons import KNOWN_PERSONS, speaker_name
+from .known_persons import KNOWN_MEMBERS, KNOWN_PERSONS, find_named_person, speaker_name
 from .mentions import MENTIONS, resolve_mentions_with_report
 from .model import ModelError, generate_reply
 from .persona import Persona
@@ -165,6 +165,99 @@ def readable_text(text: str) -> str:
         return f"@{entry[0]}" if entry is not None else match.group(0)
 
     return re.sub(r"<@!?(\d+)>", _replace, text)
+
+
+def reply_addressee(
+    speaker: str, addressees: list[str], prompt: str, self_name: str
+) -> str | None:
+    """Who this reply is TO — the person the reply must tag.
+
+    Priority, live 2026-11-05, 11:05 ET: Darren wrote "Elara
+    @ARCHETRON introduce yourselves..." and ARCHETRON answered
+    "@ARCHETRON Elara, I am ARCHETRON..." — he tagged himself.
+    1. Another person mentioned besides the bot (Darren tagging
+       both bots: each bot answers the OTHER bot, not Darren and
+       not itself). 2. A known person named in plain words in the
+       prompt ("Elara introduce..." — Darren is speaking ABOUT
+       Elara, not to himself). 3. The speaker, when they are a
+       known person other than the bot (Elara talking to
+       ARCHETRON, Darren talking to the bot alone). None
+       otherwise.
+    """
+    known = {name for name, _who in KNOWN_PERSONS.values()}
+    for name in addressees or []:
+        if name and name != self_name:
+            return name
+    named = find_named_person(prompt, exclude=(self_name, speaker))
+    if named:
+        return named
+    if speaker in known and speaker != self_name:
+        return speaker
+    return None
+
+
+def fix_reply_tags(
+    reply: str, self_name: str, addressee_name: str | None = None
+) -> str:
+    """Make a model reply safe to send: never tag itself, and tag
+    the person it is answering.
+
+    The model generates the leading tag — nothing in _send
+    prepends one — and twice live (11:05 and 11:26 ET, 2026-11-05)
+    it got it wrong: "@ARCHETRON Elara, I am ARCHETRON..." and
+    "ARCHETRON: Hey Darren." The first is a self-tag, the second
+    is the speaker attribution leaking into the output as a
+    "NAME:" prefix. Both are stripped here, deterministically,
+    before anything is sent. If the reply does not already open
+    with the addressee's tag (or their plain name, which is
+    turned into the tag), the tag is prepended. A bot never tags
+    itself, even if the addressee argument is wrong: an
+    addressee equal to self is treated as no addressee.
+    """
+    text = reply or ""
+    self_id = KNOWN_MEMBERS.get(self_name.lower()) if self_name else None
+    # Strip every self-tag, anywhere in the text.
+    if self_id is not None:
+        text = re.sub(r"<@!?" + str(self_id) + r">", "", text)
+    if self_name:
+        text = re.sub(
+            r"(?<!\w)@" + re.escape(self_name) + r"(?!\w)",
+            "", text, flags=re.IGNORECASE,
+        )
+    # Strip a leading self-name label: "ARCHETRON: ...",
+    # "ARCHETRON — ...", "ARCHETRON - ...". The attribution meant
+    # for the model must never leak into the output.
+    if self_name:
+        text = re.sub(
+            r"^\s*" + re.escape(self_name) + r"\s*[:\-—]\s*",
+            "", text, flags=re.IGNORECASE,
+        )
+    text = re.sub(r"\s+([,.])", r"\1", text)
+    text = re.sub(r"[ \t]{2,}", " ", text).strip()
+    text = text.lstrip(" ,;:").strip()
+    if not addressee_name or (
+        self_name and addressee_name.lower() == self_name.lower()
+    ):
+        return text
+    addressee_id = KNOWN_MEMBERS.get(addressee_name.lower())
+    if addressee_id is not None and re.match(
+        r"<@!?" + str(addressee_id) + r">", text
+    ):
+        return text
+    if re.match(
+        r"@" + re.escape(addressee_name) + r"(?!\w)",
+        text, flags=re.IGNORECASE,
+    ):
+        return text
+    # Reply already opens with the addressee's plain name
+    # ("Elara, I am..."): tag that name instead of doubling it.
+    match = re.match(
+        r"(" + re.escape(addressee_name) + r")(?!\w)",
+        text, flags=re.IGNORECASE,
+    )
+    if match:
+        return "@" + addressee_name + text[match.end():]
+    return f"@{addressee_name} " + text
 
 
 def attributed_user_text(
@@ -387,8 +480,13 @@ class VolshiBot(discord.Client):
         with user mentions only (no @everyone / @here / roles).
         Logs which names resolved and which stayed plain, so a
         live test can be checked from the console log.
+        Safety net (2026-11-05, 11:05/11:26 ET): a bot must never
+        @ itself — any self-tag or leading self-name label still
+        in the text is stripped here, whatever path produced it,
+        before the mention resolver runs.
         Returns False (and logs a traceback) if the send fails —
         a failed send must never take the bot down with it."""
+        text = fix_reply_tags(text, self._persona.name, None)
         resolved, resolved_names, unresolved = resolve_mentions_with_report(
             text, members
         )
@@ -441,14 +539,71 @@ class VolshiBot(discord.Client):
         if kind is not None:
             if kind == "help":
                 await message.channel.send(self._persona.help_text)
+                self._note_seen(message, text)
                 return
-            await self._reply_to(message, text, is_command, mentioned)
+            recorded = await self._reply_to(message, text, is_command, mentioned)
+            if not recorded:
+                self._note_seen(message, text)
             return
-        await self._ambient(message, text)
+        recorded = await self._ambient(message, text)
+        if not recorded:
+            self._note_seen(message, text)
+
+    def _note_seen(self, message, text: str) -> None:
+        """Remember a message the bot saw but did not answer.
+
+        Root cause of the 2026-11-05, 11:26 ET Neeraj miss:
+        history was only written in _record_exchange — only when
+        the bot replied. Neeraj tagged ARCHETRON at 11:24, the
+        bot did not answer that message, so nothing about Neeraj
+        was in _history or the K-record, and two messages later
+        ARCHETRON said "I don't see him yet." A seen message is
+        a turn too: it goes into short-term history AND the
+        K-record (trigger "seen"), so the next reply — in this
+        thread or after a restart — can see who spoke.
+        """
+        speaker = speaker_for(
+            message.author.id,
+            getattr(message.author, "display_name", "")
+            or getattr(message.author, "name", ""),
+        )
+        stamp = self._engines.tempe.stamp()
+        content = readable_text(text)
+        self._history[message.channel.id].append(
+            {"role": "user", "content": content, "speaker": speaker,
+             "day": stamp.absolute_day, "tick": stamp.tick}
+        )
+        self._engines.katie.register_turn(
+            stamp=stamp,
+            channel_id=message.channel.id,
+            role="user",
+            content=content,
+            author_id=message.author.id,
+            author_name=speaker,
+            trigger="seen",
+        )
+
+    def _history_for(self, channel) -> list[dict]:
+        """Short-term history for a channel — including its parent.
+
+        A thread has a different channel id than its parent
+        (#general), so history keyed by channel id alone keeps a
+        thread blind to what was said in the room it came from.
+        Merge the parent channel's recent turns in, ordered by
+        day/tick, capped at the last 8. A plain channel has no
+        parent and behaves exactly as before.
+        """
+        channel_id = getattr(channel, "id", 0)
+        turns = list(self._history[channel_id])
+        parent = getattr(channel, "parent", None)
+        if parent is not None:
+            turns = turns + list(self._history[getattr(parent, "id", 0)])
+        turns.sort(key=lambda t: (t.get("day", 0), t.get("tick", 0)))
+        return turns[-HISTORY_TURNS:]
 
     async def _reply_to(
         self, message: discord.Message, text: str, is_command: bool, mentioned: bool
-    ) -> None:
+    ) -> bool:
         # Speaker first: who said this, and who it was addressed to.
         # The raw text carries "<@id>" forms — make them readable
         # ("@Elara") before stripping the bot's own address.
@@ -470,32 +625,33 @@ class VolshiBot(discord.Client):
             ).strip() or "Hello."
         if len(prompt) > MAX_MESSAGE_CHARS:
             await message.channel.send(self._persona.deflect_long_message)
-            return
+            return False
         if not self._limiter.allow(message.author.id):
-            return
+            return False
         reply, ctx = await self._generate(
             message, prompt, speaker=speaker, addressees=addressees
         )
         if reply is None:
-            return
+            return False
         sent = await self._send(
             message.channel, reply, self._members_for(message)
         )
         if not sent:
-            return
+            return False
         self._record_exchange(
             message.channel.id, prompt, reply, ctx,
             author_name=self._persona.name, speaker=speaker,
         )
         self._last_author_is_me[message.channel.id] = True
+        return True
 
-    async def _ambient(self, message: discord.Message, text: str) -> None:
+    async def _ambient(self, message: discord.Message, text: str) -> bool:
         channel = message.channel
         name = getattr(channel, "name", None)
         if name is None or name.lower() not in self._config.ambient_channels:
-            return
+            return False
         if message.author.bot:
-            return
+            return False
         self._ambient_channel_ids.add(channel.id)
         now = time.monotonic()
         self._last_message[channel.id] = now
@@ -504,11 +660,11 @@ class VolshiBot(discord.Client):
         last_seen = self._last_seen.get(key)
         self._last_seen[key] = now
         if not ambient_candidate(text, last_seen, now):
-            return
+            return False
         if not ambient_allowed(self._last_ambient.get(channel.id), False, now):
-            return
+            return False
         if len(text) > MAX_MESSAGE_CHARS:
-            return
+            return False
         speaker = speaker_for(
             message.author.id,
             getattr(message.author, "display_name", "")
@@ -523,16 +679,17 @@ class VolshiBot(discord.Client):
             system_prompt=self._persona.ambient_reply_prompt,
         )
         if reply is None:
-            return
+            return False
         sent = await self._send(channel, reply, self._members_for(message))
         if not sent:
-            return
+            return False
         self._record_exchange(
             channel.id, text, reply, ctx, author_name=self._persona.name,
             speaker=speaker,
         )
         self._last_ambient[channel.id] = now
         self._last_author_is_me[channel.id] = True
+        return True
 
     @tasks.loop(hours=1)
     async def _starter_loop(self) -> None:
@@ -584,10 +741,23 @@ class VolshiBot(discord.Client):
         system_prompt: str | None = None,
     ) -> tuple[str | None, EngineContext]:
         started = time.monotonic()
+        # Who this reply is TO, decided before the model call so
+        # the engine context can say it too: the other bot when
+        # Darren tags both, the speaker when they talk to the bot
+        # alone, a plain-named person in the prompt ("Elara
+        # introduce...") when nobody was tagged. Never itself.
+        addressee = reply_addressee(
+            speaker, list(addressees or ()), prompt, self._persona.name
+        )
+        effective_addressees = list(addressees or ())
+        if addressee and addressee not in effective_addressees:
+            effective_addressees.append(addressee)
         # History with speakers on the front — a turn from Elara
-        # must never read as a turn from Darren.
+        # must never read as a turn from Darren — and including
+        # the parent channel when this is a thread, so a thread
+        # is not blind to the room it came from.
         history = attributed_history(
-            list(self._history[message.channel.id]), self._persona.name
+            self._history_for(message.channel), self._persona.name
         )
         # ARCHE directs: run the message through the engines first.
         # TEMPE stamps, ERIE retrieves from the durable K-record,
@@ -603,7 +773,7 @@ class VolshiBot(discord.Client):
             author_name=speaker,
             self_name=self._persona.name,
             self_description=self._persona.description,
-            addressee_names=tuple(addressees or ()),
+            addressee_names=tuple(effective_addressees),
         )
         try:
             reply = await generate_reply(
@@ -626,6 +796,12 @@ class VolshiBot(discord.Client):
             )
             return None, ctx
         reply = reply[: self._persona.max_reply_chars]
+        # Deterministic tag fix (2026-11-05, 11:05/11:26 ET): the
+        # model generated "@ARCHETRON Elara..." and "ARCHETRON:
+        # Hey Darren." — a self-tag and a leaked speaker label.
+        # Strip both, tag the actual addressee. _send strips
+        # self-tags again as a safety net.
+        reply = fix_reply_tags(reply, self._persona.name, addressee)
         self._log.info(
             "replied guild=%s channel=%s user=%s provider=%s model=%s "
             "event=%s kid=%s day=%d tick=%d reply_chars=%d latency_ms=%d",

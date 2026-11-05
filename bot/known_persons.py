@@ -12,6 +12,8 @@ resolver uses when the guild member cache is empty (see mentions.py).
 """
 from __future__ import annotations
 
+import re
+
 # id -> (display name, who they are, to this machine)
 KNOWN_PERSONS: dict[int, tuple[str, str]] = {
     1567893170962833508: (
@@ -68,6 +70,31 @@ def who_is(person_id: int | None, display_name: str = "") -> str:
     return f"{name} — someone in the server" if name else "Someone in the server"
 
 
+def find_named_person(text: str, exclude: tuple[str, ...] = ()) -> str | None:
+    """First known person named in plain words in `text`, or None.
+
+    Used when a message names a person without tagging them — live
+    2026-11-05, 11:05 ET: Darren wrote "Elara @ARCHETRON
+    introduce yourselves..." with no @Elara mention, so the
+    addressee list was empty and ARCHETRON had no one to answer
+    but himself. Longest names first, word-boundary, case
+    insensitive; excluded names (self, speaker) never match.
+    """
+    if not text:
+        return None
+    excluded = {name.lower() for name in exclude}
+    names = sorted(
+        (name for name, _who in KNOWN_PERSONS.values()),
+        key=len, reverse=True,
+    )
+    for name in names:
+        if name.lower() in excluded:
+            continue
+        if re.search(r"(?<!\w)" + re.escape(name) + r"(?!\w)", text, re.IGNORECASE):
+            return name
+    return None
+
+
 def identity_block(
     *,
     self_name: str,
@@ -106,6 +133,23 @@ def identity_block(
             f"to you. Answer {speaker} by name. Do not ask who "
             "they are, do not ask who to talk to, and you are not "
             f"talking to yourself — you are {self_name}."
+        )
+    # Tagging rule (2026-11-05, 11:05 ET): ARCHETRON answered
+    # Darren's "Elara @ARCHETRON introduce yourselves..." with
+    # "@ARCHETRON Elara, I am ARCHETRON..." — he tagged HIMSELF.
+    # The model generates the leading tag, and nothing told it
+    # whose tag to use or that its own tag is never correct.
+    known_names = {name for name, _who in KNOWN_PERSONS.values()}
+    if others:
+        lines.append(
+            f"Start your reply with @{others[0]} — tag them, never "
+            f"yourself. Never write @{self_name}."
+        )
+    elif speaker != self_name and speaker in known_names:
+        lines.append(
+            f"Start your reply with @{speaker} — tag the person "
+            f"you are answering, never yourself. Never write "
+            f"@{self_name}."
         )
     return "\n".join(lines)
 
