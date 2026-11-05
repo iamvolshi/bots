@@ -51,8 +51,6 @@ async def generate_reply(
     system_prompt: str | None = None,
     engine_context: str | None = None,
     timeout_s: float = 60.0,
-    temperature: float = 0.7,
-    max_tokens: int | None = None,
 ) -> str:
     """Return one short reply, or raise ModelError.
 
@@ -100,15 +98,8 @@ async def generate_reply(
     payload: dict = {
         "model": model,
         "messages": messages,
-        # max_tokens is the caller's when given (the register
-        # render passes 1024); otherwise the provider default:
-        # 4000 for Meta, 300 for OpenRouter.
-        "max_tokens": (
-            max_tokens
-            if max_tokens is not None
-            else (4000 if provider == "meta" else DEFAULT_MAX_TOKENS)
-        ),
-        "temperature": temperature,
+        "max_tokens": 4000 if provider == "meta" else DEFAULT_MAX_TOKENS,
+        "temperature": 0.7,
     }
     if provider == "meta":
         # Spark is a reasoning model: "minimal" keeps a short Discord

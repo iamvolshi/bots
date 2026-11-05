@@ -56,7 +56,7 @@ bot/
 cartridges/
   archetron.json   ARCHETRON (flat Discord JSON)
   elara.json       Elara (flat Discord JSON, voice copied verbatim)
-  caveman.json     Caveman (flat Discord JSON, Mansplainer two-step)
+  caveman.json     Caveman (flat Discord JSON, caveman system prompt)
   chimera-example.json  Brunel, CHIMERA 0.6.0 — proves the loader
 data/<persona>/    (created at runtime, gitignored — the bot's memory)
   k-record.jsonl   the K-record: turns + session records, hash-chained
@@ -65,29 +65,18 @@ data/<persona>/    (created at runtime, gitignored — the bot's memory)
   elle-lessons.jsonl  derived lessons, labelled derived
 ```
 
-## Caveman — the Mansplainer two-step
+## Caveman — one call, caveman register
 
-Caveman is a full bot, not just a register entry. His cartridge
-(`cartridges/caveman.json`, carried over from the paused local
-copy in `archetron-discord-bot/cartridges/caveman.json`) sets
-`register_render: "MIT_TO_CAVEMAN"` and `register_temperature: 0.35`.
-
-Every Caveman reply is two model calls (`bot/bot.py::_call_model`,
-prompts in `bot/register.py`, verbatim from
-`trifecta/service/mansplainer.py`):
-1. The plain host answer, composed in simple clear English under
-   `plain_system_prompt` — never in caveman voice, so the facts
-   are stated exactly first.
-2. The render through MIT_TO_CAVEMAN at temperature 0.35, which
-   changes voice only — its constraint 2 is "Never drop the
-   essential truth or consequence of the message."
-
-A `PASS` is never rendered (it would break the ambient gate).
-If the render fails, the plain answer is sent instead of silence.
-ARCHETRON and Elara have no `register_render`, so they still take
-the single call exactly as before. Caveman has no Discord app yet
-— no app id exists to put in `bot/known_persons.py`, so the other
-bots will not know him by id until Darren creates the app and the
+Caveman is a full bot. His cartridge (`cartridges/caveman.json`,
+carried over from the paused local copy in
+`archetron-discord-bot/cartridges/caveman.json`) is just a
+system prompt in caveman register — short bursts, simple words,
+present tense. One model call, same as ARCHETRON and Elara;
+the model itself talks like a caveman. No second call, no
+render step (the Mansplainer two-step was tried and dropped
+as too complicated). Caveman has no Discord app yet — no app
+id exists to put in `bot/known_persons.py`, so the other bots
+will not know him by id until Darren creates the app and the
 id is added from the live log. Tests: `tests/test_caveman.py`.
 
 ## How the loop runs

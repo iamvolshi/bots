@@ -75,7 +75,6 @@ from .mentions import MENTIONS, resolve_mentions_with_report
 from .model import ModelError, generate_reply
 from .persona import Persona
 from .ratelimit import RateLimiter
-from .register import render_register
 
 MAX_MESSAGE_CHARS = 1000
 HISTORY_TURNS = 8
@@ -814,50 +813,22 @@ class VolshiBot(discord.Client):
         system_prompt: str | None = None,
         engine_context: str | None = None,
     ) -> str:
-        """One model reply, register-rendered when the persona asks.
+        """One model reply, in the persona's own voice.
 
-        Caveman (register_render=MIT_TO_CAVEMAN): the first call is
-        the plain host answer — plain_system_prompt, never the
-        caveman system_prompt — and the second call renders it
-        into caveman speech at 0.35 (see bot/register.py). A PASS
-        stays a PASS — rendering it would break the ambient gate.
-        If the render fails, the plain answer is sent instead of
-        silence: a plain reply beats no reply, and the failure is
-        logged. Personas without register_render take the single
-        call exactly as before.
+        One call. The cartridge's system_prompt is the voice —
+        Caveman's says caveman, so the model answers caveman.
+        No second call, no render step.
         """
-        first_system = system_prompt
-        if self._persona.register_render and self._persona.plain_system_prompt:
-            first_system = self._persona.plain_system_prompt
-        reply = await generate_reply(
+        return await generate_reply(
             provider=self._config.model_provider,
             model=self._config.model_name,
             api_key=self._config.model_api_key,
             meta_url=self._config.meta_model_api_url,
             user_text=user_text,
             history=history,
-            system_prompt=first_system,
+            system_prompt=system_prompt,
             engine_context=engine_context,
         )
-        if not self._persona.register_render:
-            return reply
-        if reply.strip() == "PASS":
-            return reply
-        try:
-            return await render_register(
-                text=reply,
-                mode=self._persona.register_render,
-                temperature=self._persona.register_temperature,
-                provider=self._config.model_provider,
-                model=self._config.model_name,
-                api_key=self._config.model_api_key,
-                meta_url=self._config.meta_model_api_url,
-            )
-        except ModelError as exc:
-            self._log.warning(
-                "register render failed, sending plain answer: %s", exc
-            )
-            return reply
 
     async def _generate(
         self,

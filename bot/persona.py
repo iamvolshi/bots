@@ -59,16 +59,6 @@ class Persona:
     # Where this persona came from: "flat-discord" or "chimera-0.6.0".
     source: str = "flat-discord"
     chimera_id: str = ""
-    # Register render (Caveman only, empty for everyone else):
-    # the plain answer is composed first, then rendered through
-    # a Mansplainer register (see bot/register.py) as a second
-    # model call at register_temperature. plain_system_prompt is
-    # the voice of that first, plain call — the persona's own
-    # system_prompt is never used for it, so the plain answer
-    # stays plain and the render owns the voice.
-    register_render: str = ""
-    register_temperature: float = 0.35
-    plain_system_prompt: str = ""
 
     @property
     def help_command(self) -> str:
@@ -265,15 +255,6 @@ def _load_flat(data: dict, path: Path) -> Persona:
         for name in data.get("ambient_channels", ["volvabard", "general"])
         if str(name).strip()
     ) or ("volvabard", "general")
-    try:
-        register_temperature = float(
-            data.get("register_temperature", 0.35)
-        )
-    except (TypeError, ValueError):
-        raise ValueError(
-            f"cartridge {path} is missing: register_temperature "
-            "must be a number"
-        )
     return Persona(
         name=str(data["name"]),
         command=str(data["command"]),
@@ -291,9 +272,6 @@ def _load_flat(data: dict, path: Path) -> Persona:
             data.get("model_name", "muse-spark-1.3-contributor")
         ),
         source="flat-discord",
-        register_render=str(data.get("register_render", "") or "").strip(),
-        register_temperature=register_temperature,
-        plain_system_prompt=str(data.get("plain_system_prompt", "") or ""),
     )
 
 
