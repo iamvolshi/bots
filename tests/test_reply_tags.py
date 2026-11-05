@@ -68,6 +68,42 @@ def test_reply_addressee_plain_named_person_in_prompt():
     assert reply_addressee("Darren", [], "hello", "ARCHETRON") == "Darren"
 
 
+def test_reply_addressee_bot_speaker_beats_passing_mention():
+    # Bug hunt, live 2026-11-05, 18:29 ET, #volvabard check-in:
+    # ARCHETRON says to Elara "We both stayed when Darren
+    # called" and Elara answered "@HACKASS — ARCHETRON, then
+    # plain talk it is." Darren is only named in passing — the
+    # speaker is who the reply is to.
+    assert reply_addressee(
+        "ARCHETRON", [],
+        "yeah, I hold it together. You move through it slow. "
+        "We both stayed when Darren called. That counts for more "
+        "than talk.",
+        "Elara",
+    ) == "ARCHETRON"
+    # Same slip, Caveman the same evening: Elara says "Darren
+    # called, so I stayed" to Caveman, and he answered @HACKASS.
+    assert reply_addressee(
+        "Elara", [],
+        "still here. Darren called, so I stayed. You by the fire too?",
+        "Caveman",
+    ) == "Elara"
+    # Same shape as the 11:33/11:36 ET slips: a bot message that
+    # names Darren while talking to the bot.
+    assert reply_addressee(
+        "ARCHETRON", [],
+        "Darren asked us to introduce ourselves",
+        "Elara",
+    ) == "ARCHETRON"
+    # A human speaker keeps the old rule: Darren naming someone
+    # in plain words is an instruction about them, not a passing
+    # mention — "Elara was quiet tonight" to ARCHETRON is about
+    # Elara, and the 11:05 case above still holds.
+    assert reply_addressee(
+        "Darren", [], "Elara was quiet tonight", "ARCHETRON"
+    ) == "Elara"
+
+
 def test_fix_strips_self_tag_and_tags_the_addressee():
     # The exact live reply, fixed.
     fixed = fix_reply_tags(
@@ -259,6 +295,83 @@ def test_history_for_merges_parent_channel_turns(tmp_path):
     assert [t["content"] for t in bot._history_for(general)] == [
         "hello from general"
     ]
+
+
+@pytest.mark.asyncio
+async def test_generate_tags_the_speaking_bot_not_a_passing_darren(tmp_path):
+    """End-to-end for the live 18:29 ET bug: ARCHETRON says to
+    Elara "We both stayed when Darren called" and the reply that
+    goes out must tag @ARCHETRON, never @Darren/@HACKASS — and
+    the engine context handed to the model must say the same."""
+    import bot.model as m
+
+    seen = {}
+
+    class FakeResp:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def json(self):
+            return {"choices": [{"message": {
+                "content": "then plain talk it is. You hold it "
+                "together. I pull it apart, slowly."
+            }}]}
+
+        async def text(self):
+            return ""
+
+    class FakeSession:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            seen["messages"] = json["messages"]
+            return FakeResp()
+
+    m.aiohttp.ClientSession = FakeSession
+    bot = _bot(tmp_path, persona_name="Elara")
+    message = SimpleNamespace(
+        author=SimpleNamespace(
+            id=ARCHETRON_ID, display_name="ARCHETRON",
+            name="ARCHETRON", bot=True,
+        ),
+        guild=SimpleNamespace(id=1),
+        channel=SimpleNamespace(id=123),
+        mentions=[SimpleNamespace(id=ELARA_ID)],
+        content="@Elara yeah, I hold it together. You move through "
+        "it slow. We both stayed when Darren called. That counts "
+        "for more than talk.",
+    )
+    reply, _ctx = await bot._generate(
+        message,
+        "yeah, I hold it together. You move through it slow. "
+        "We both stayed when Darren called. That counts for more "
+        "than talk.",
+        speaker="ARCHETRON", addressees=[],
+    )
+    assert reply == (
+        "@ARCHETRON then plain talk it is. You hold it together. "
+        "I pull it apart, slowly."
+    )
+    assert "@Darren" not in reply and "@HACKASS" not in reply
+    system_text = "\n".join(
+        msg["content"]
+        for msg in seen["messages"]
+        if msg["role"] == "system"
+    )
+    assert "Start your reply with @ARCHETRON" in system_text
+    assert "Start your reply with @Darren" not in system_text
 
 
 @pytest.mark.asyncio

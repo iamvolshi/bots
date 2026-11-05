@@ -79,7 +79,7 @@ def _stub_model(bot):
         )
         return ("@Elara hello back", ctx)
 
-    async def fake_send(channel, text, members):
+    async def fake_send(channel, text, members, **kwargs):
         return True
 
     bot._generate = fake_generate

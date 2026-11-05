@@ -19,6 +19,14 @@ Behaviour (Darren's rules, 2026-11-05):
   bot-to-bot chain is capped at 20 consecutive replies per
   channel; a human message resets the chain. Humans still get
   max 1 reply per 5 seconds (see ratelimit.py).
+- Reply delay (Darren, 2026-11-05: "i need them to wait at
+  least 5 seconds before they reply"): every reply waits at
+  least 5 seconds from the triggering message before it is
+  sent, in _send (see REPLY_DELAY_S). The model call usually
+  already took longer than 5 seconds, so the wait is only the
+  remainder — the delay is a pause, never a drop, so it does
+  not break the free-up rule: bot-to-bot chains still run to
+  the 20-reply cap, just no faster than one reply per 5s.
 - Every dropped reply is logged, never silent: a rate-limit
   drop, a chain-cap drop, a model-error drop, an ambient
   candidate dropped by cooldown, and a message that names the
@@ -59,6 +67,7 @@ every 10 minutes so a silent process is visible in the console.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -70,7 +79,13 @@ from discord.ext import tasks
 
 from .config import Config
 from .engines import EngineContext, EngineLoop
-from .known_persons import KNOWN_MEMBERS, KNOWN_PERSONS, find_named_person, speaker_name
+from .known_persons import (
+    BOT_NAMES,
+    KNOWN_MEMBERS,
+    KNOWN_PERSONS,
+    find_named_person,
+    speaker_name,
+)
 from .mentions import MENTIONS, resolve_mentions_with_report
 from .model import ModelError, generate_reply
 from .persona import Persona
@@ -83,6 +98,11 @@ HISTORY_TURNS = 8
 # loop — it lets two personas actually talk, while a runaway
 # pair still stops instead of burning model credit forever.
 BOT_CHAIN_LIMIT = 20
+# Reply delay (Darren, 2026-11-05): minimum seconds between the
+# triggering message and the bot's reply being sent. One place
+# only — _send enforces it for every reply type (mentions,
+# replies, commands, ambient, join greets, starters).
+REPLY_DELAY_S = 5.0
 AMBIENT_COOLDOWN_S = 30 * 60
 GREET_AFTER_SILENCE_S = 6 * 3600
 STARTER_AFTER_SILENCE_S = 4 * 3600
@@ -199,17 +219,30 @@ def reply_addressee(
     "@ARCHETRON Elara, I am ARCHETRON..." — he tagged himself.
     1. Another person mentioned besides the bot (Darren tagging
        both bots: each bot answers the OTHER bot, not Darren and
-       not itself). 2. A known person named in plain words in the
-       prompt ("Elara introduce..." — Darren is speaking ABOUT
-       Elara, not to himself). 3. The speaker, when they are a
-       known person other than the bot (Elara talking to
-       ARCHETRON, Darren talking to the bot alone). None
-       otherwise.
+       not itself). 2. A fellow bot speaking to it: the speaker
+       IS the addressee — a third party named in passing in
+       their message ("We both stayed when Darren called") is a
+       reference, not who the reply is to. Live 2026-11-05,
+       18:29 ET: ARCHETRON said that to Elara and she answered
+       "@HACKASS — ARCHETRON, then plain talk it is." — the old
+       order let the plain-named Darren outrank the speaker,
+       and the wrong addressee then told the model to tag
+       Darren AND forced the tag on in fix_reply_tags. Same
+       slip 11:33/11:36 ET, and Caveman the same evening
+       ("Darren called, so I stayed" -> @HACKASS, should have
+       been @Elara). 3. A known person named in plain words in
+       the prompt — for a HUMAN speaker, whose messages are
+       usually instructions about someone else ("Elara
+       introduce..." — Darren is speaking ABOUT Elara, not to
+       himself). 4. The speaker, when they are a known person
+       other than the bot. None otherwise.
     """
     known = {name for name, _who in KNOWN_PERSONS.values()}
     for name in addressees or []:
         if name and name != self_name:
             return name
+    if speaker and speaker.lower() in BOT_NAMES and speaker != self_name:
+        return speaker
     named = find_named_person(prompt, exclude=(self_name, speaker))
     if named:
         return named
@@ -491,8 +524,27 @@ class VolshiBot(discord.Client):
             seen.append(self.user)
         return seen
 
+    async def _wait_reply_delay(self, since: float | None = None) -> None:
+        """Wait until at least REPLY_DELAY_S have passed since `since`.
+
+        Single shared helper for the reply delay (Darren,
+        2026-11-05): every reply waits at least 5 seconds from
+        its triggering message before it is sent. `since` is
+        time.monotonic() when the trigger arrived — the model
+        call usually already took longer than 5 seconds, so the
+        sleep is only the remainder. since=None means the
+        decision was just made (a join greeting, a room starter):
+        sleep the full 5 seconds.
+        """
+        if since is None:
+            await asyncio.sleep(REPLY_DELAY_S)
+            return
+        remaining = REPLY_DELAY_S - (time.monotonic() - since)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
     async def _send(
-        self, channel, text: str, members
+        self, channel, text: str, members, *, since: float | None = None
     ) -> bool:
         """Send a model reply with literal "@Name" resolved to a real
         "<@id>" mention where the name matches a guild member (or
@@ -505,8 +557,13 @@ class VolshiBot(discord.Client):
         @ itself — any self-tag or leading self-name label still
         in the text is stripped here, whatever path produced it,
         before the mention resolver runs.
-        Returns False (and logs a traceback) if the send fails —
-        a failed send must never take the bot down with it."""
+        The reply delay is enforced here, so every path that
+        sends through _send waits at least 5 seconds from its
+        trigger (or the full 5 seconds, when there was no
+        trigger message). Returns False (and logs a traceback)
+        if the send fails — a failed send must never take the
+        bot down with it."""
+        await self._wait_reply_delay(since)
         text = fix_reply_tags(text, self._persona.name, None)
         resolved, resolved_names, unresolved = resolve_mentions_with_report(
             text, members
@@ -547,6 +604,8 @@ class VolshiBot(discord.Client):
             return
         if message.guild is None:
             return
+        # Reply-delay clock starts here, when the trigger arrives.
+        received = time.monotonic()
         # A human speaking breaks any bot-to-bot chain in this channel.
         if not getattr(message.author, "bot", False):
             self._bot_chain[message.channel.id] = 0
@@ -562,10 +621,15 @@ class VolshiBot(discord.Client):
         )
         if kind is not None:
             if kind == "help":
+                # Help is a canned reply, not a model reply, so it
+                # bypasses _send — the delay is applied here.
+                await self._wait_reply_delay(received)
                 await message.channel.send(self._persona.help_text)
                 self._note_seen(message, text)
                 return
-            recorded = await self._reply_to(message, text, is_command, mentioned)
+            recorded = await self._reply_to(
+                message, text, is_command, mentioned, received
+            )
             if not recorded:
                 self._note_seen(message, text)
             return
@@ -582,7 +646,7 @@ class VolshiBot(discord.Client):
                 "channel=%s user=%s — not replying",
                 message.guild.id, message.channel.id, message.author.id,
             )
-        recorded = await self._ambient(message, text)
+        recorded = await self._ambient(message, text, received)
         if not recorded:
             self._note_seen(message, text)
 
@@ -639,7 +703,8 @@ class VolshiBot(discord.Client):
         return turns[-HISTORY_TURNS:]
 
     async def _reply_to(
-        self, message: discord.Message, text: str, is_command: bool, mentioned: bool
+        self, message: discord.Message, text: str, is_command: bool,
+        mentioned: bool, received: float | None = None,
     ) -> bool:
         # Speaker first: who said this, and who it was addressed to.
         # The raw text carries "<@id>" forms — make them readable
@@ -661,6 +726,9 @@ class VolshiBot(discord.Client):
                 "", readable, count=1, flags=re.IGNORECASE,
             ).strip() or "Hello."
         if len(prompt) > MAX_MESSAGE_CHARS:
+            # Deflection is a canned reply, not a model reply, so
+            # it bypasses _send — the delay is applied here.
+            await self._wait_reply_delay(received)
             await message.channel.send(self._persona.deflect_long_message)
             return False
         author_is_bot = getattr(message.author, "bot", False)
@@ -697,7 +765,8 @@ class VolshiBot(discord.Client):
             )
             return False
         sent = await self._send(
-            message.channel, reply, self._members_for(message)
+            message.channel, reply, self._members_for(message),
+            since=received,
         )
         if not sent:
             return False
@@ -712,7 +781,10 @@ class VolshiBot(discord.Client):
         self._last_author_is_me[message.channel.id] = True
         return True
 
-    async def _ambient(self, message: discord.Message, text: str) -> bool:
+    async def _ambient(
+        self, message: discord.Message, text: str,
+        received: float | None = None,
+    ) -> bool:
         channel = message.channel
         name = getattr(channel, "name", None)
         if name is None or name.lower() not in self._config.ambient_channels:
@@ -757,7 +829,9 @@ class VolshiBot(discord.Client):
                 message.guild.id, channel.id, message.author.id,
             )
             return False
-        sent = await self._send(channel, reply, self._members_for(message))
+        sent = await self._send(
+            channel, reply, self._members_for(message), since=received
+        )
         if not sent:
             return False
         self._record_exchange(

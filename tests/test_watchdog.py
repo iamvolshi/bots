@@ -73,6 +73,12 @@ async def test_send_failure_returns_false_not_raise(tmp_path):
         async def send(self, *args, **kwargs):
             raise RuntimeError("gateway down")
 
+    # The reply delay is not what this test is about: skip the
+    # 5-second wait so the suite stays fast.
+    async def no_delay(since=None):
+        return None
+
+    bot._wait_reply_delay = no_delay
     assert await bot._send(BrokenChannel(), "hello @Elara", []) is False
 
 

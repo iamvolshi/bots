@@ -41,6 +41,14 @@ KNOWN_MEMBERS: dict[str, int] = {
 }
 
 
+# Fellow personas, by name. Caveman has no verified app id in
+# this repo yet — his app was created live 2026-11-05 and the id
+# lives only in his own ready log — so he is listed by name here,
+# never given an invented id. Used where a name, not an id, is
+# what the code has (speaker attribution, reply addressing).
+BOT_NAMES = frozenset({"elara", "archetron", "caveman"})
+
+
 def describe(person_id: int | None) -> str | None:
     """One line about a known person id, or None if unknown."""
     if person_id is None:
@@ -122,12 +130,7 @@ def identity_block(
         lines.append(
             "ADDRESSED TO (besides you): " + ", ".join(others) + "."
         )
-    if (
-        speaker_id is not None
-        and speaker_id in KNOWN_PERSONS
-        and speaker != self_name
-        and speaker in ("Elara", "ARCHETRON")
-    ):
+    if speaker != self_name and speaker.lower() in BOT_NAMES:
         lines.append(
             f"This is {speaker}, a fellow persona, speaking directly "
             f"to you. Answer {speaker} by name. Do not ask who "
@@ -145,7 +148,9 @@ def identity_block(
             f"Start your reply with @{others[0]} — tag them, never "
             f"yourself. Never write @{self_name}."
         )
-    elif speaker != self_name and speaker in known_names:
+    elif speaker != self_name and (
+        speaker in known_names or speaker.lower() in BOT_NAMES
+    ):
         lines.append(
             f"Start your reply with @{speaker} — tag the person "
             f"you are answering, never yourself. Never write "
