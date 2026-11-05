@@ -49,6 +49,7 @@ every 10 minutes so a silent process is visible in the console.
 from __future__ import annotations
 
 import logging
+import re
 import time
 import traceback
 from collections import defaultdict, deque
@@ -58,6 +59,7 @@ from discord.ext import tasks
 
 from .config import Config
 from .engines import EngineContext, EngineLoop
+from .known_persons import KNOWN_PERSONS, speaker_name
 from .mentions import MENTIONS, resolve_mentions_with_report
 from .model import ModelError, generate_reply
 from .persona import Persona
@@ -113,6 +115,79 @@ def ambient_allowed(
     if last_ambient is not None and now - last_ambient < AMBIENT_COOLDOWN_S:
         return False
     return True
+
+
+# -- speaker attribution (2026-11-05 bot-to-bot fix) -----------------
+# Live in #volvabard, 10:43-10:46 ET: Elara said "@ARCHETRON /
+# You're quiet tonight..." and ARCHETRON answered "Start chatting
+# with who?" — he was handed her words with no speaker attached,
+# so he treated them as Darren's and asked for a name. Elara was
+# handed Darren's "@ARCHETRON i want you to start chatting to
+# @Elara" (which mentions BOTH bots) and thought she was being
+# asked to talk to herself. Root cause, verified in this file:
+# _reply_to stripped the mention and sent the bare text, and
+# history was bare role/content turns with no speaker at all.
+# Every message the model sees now carries its speaker, and the
+# engine context carries who the bot is, who is speaking, and who
+# was addressed. Nothing here guesses a name: unknown authors
+# stay their display name, never a known person's name.
+
+
+def speaker_for(author_id: int | None, display_name: str = "") -> str:
+    """Name of the message author — known registry first."""
+    return speaker_name(author_id, display_name)
+
+
+def addressee_names(message, self_id: int | None) -> list[str]:
+    """Names this message was addressed to, besides the bot itself."""
+    names: list[str] = []
+    for member in getattr(message, "mentions", []) or []:
+        member_id = getattr(member, "id", None)
+        if member_id is not None and member_id == self_id:
+            continue
+        name = speaker_for(
+            member_id,
+            getattr(member, "display_name", "")
+            or getattr(member, "name", ""),
+        )
+        if name and name not in names:
+            names.append(name)
+    return names
+
+
+def readable_text(text: str) -> str:
+    """Turn "<@id>" forms in a message into "@Name" for known ids,
+    so the model reads "@Elara" instead of an opaque number.
+    Unknown ids are left exactly as they are — never invented."""
+    def _replace(match: "re.Match[str]") -> str:
+        person_id = int(match.group(1))
+        entry = KNOWN_PERSONS.get(person_id)
+        return f"@{entry[0]}" if entry is not None else match.group(0)
+
+    return re.sub(r"<@!?(\d+)>", _replace, text)
+
+
+def attributed_user_text(
+    speaker: str, addressees: list[str], text: str
+) -> str:
+    """The message as the model sees it: speaker first, always."""
+    if addressees:
+        return f"{speaker} (to {', '.join(addressees)}): {text}"
+    return f"{speaker}: {text}"
+
+
+def attributed_history(history, self_name: str) -> list[dict]:
+    """History turns with their speaker on the front, so a turn
+    from Elara never reads as a turn from Darren. Turns recorded
+    before this fix carry no speaker: assistant turns are the bot
+    itself, user turns are "Someone" — never a guessed name."""
+    out: list[dict] = []
+    for turn in history or []:
+        speaker = (turn.get("speaker") or "").strip()
+        if not speaker:
+            speaker = self_name if turn.get("role") == "assistant" else "Someone"
+        out.append({"role": turn["role"], "content": f"{speaker}: {turn['content']}"})
+    return out
 
 
 class VolshiBot(discord.Client):
@@ -374,17 +449,33 @@ class VolshiBot(discord.Client):
     async def _reply_to(
         self, message: discord.Message, text: str, is_command: bool, mentioned: bool
     ) -> None:
-        prompt = text
+        # Speaker first: who said this, and who it was addressed to.
+        # The raw text carries "<@id>" forms — make them readable
+        # ("@Elara") before stripping the bot's own address.
+        speaker = speaker_for(
+            message.author.id,
+            getattr(message.author, "display_name", "")
+            or getattr(message.author, "name", ""),
+        )
+        self_id = self.user.id if self.user is not None else None
+        addressees = addressee_names(message, self_id)
+        readable = readable_text(text)
+        prompt = readable
         if is_command and text != "!help":
-            prompt = text[len(self._persona.command):].strip() or "Hello."
+            prompt = readable[len(self._persona.command):].strip() or "Hello."
         elif mentioned:
-            prompt = text.replace(f"<@{self.user.id}>", "").strip() or "Hello."
+            prompt = re.sub(
+                r"@" + re.escape(self._persona.name) + r"(?!\w)",
+                "", readable, count=1, flags=re.IGNORECASE,
+            ).strip() or "Hello."
         if len(prompt) > MAX_MESSAGE_CHARS:
             await message.channel.send(self._persona.deflect_long_message)
             return
         if not self._limiter.allow(message.author.id):
             return
-        reply, ctx = await self._generate(message, prompt)
+        reply, ctx = await self._generate(
+            message, prompt, speaker=speaker, addressees=addressees
+        )
         if reply is None:
             return
         sent = await self._send(
@@ -394,7 +485,7 @@ class VolshiBot(discord.Client):
             return
         self._record_exchange(
             message.channel.id, prompt, reply, ctx,
-            author_name=self._persona.name,
+            author_name=self._persona.name, speaker=speaker,
         )
         self._last_author_is_me[message.channel.id] = True
 
@@ -418,8 +509,17 @@ class VolshiBot(discord.Client):
             return
         if len(text) > MAX_MESSAGE_CHARS:
             return
+        speaker = speaker_for(
+            message.author.id,
+            getattr(message.author, "display_name", "")
+            or getattr(message.author, "name", ""),
+        )
+        addressees = addressee_names(
+            message, self.user.id if self.user is not None else None
+        )
         reply, ctx = await self._generate(
-            message, text,
+            message, readable_text(text),
+            speaker=speaker, addressees=addressees,
             system_prompt=self._persona.ambient_reply_prompt,
         )
         if reply is None:
@@ -429,6 +529,7 @@ class VolshiBot(discord.Client):
             return
         self._record_exchange(
             channel.id, text, reply, ctx, author_name=self._persona.name,
+            speaker=speaker,
         )
         self._last_ambient[channel.id] = now
         self._last_author_is_me[channel.id] = True
@@ -478,21 +579,31 @@ class VolshiBot(discord.Client):
         self,
         message: discord.Message,
         prompt: str,
+        speaker: str = "Someone",
+        addressees: list[str] | None = None,
         system_prompt: str | None = None,
     ) -> tuple[str | None, EngineContext]:
         started = time.monotonic()
-        history = list(self._history[message.channel.id])
+        # History with speakers on the front — a turn from Elara
+        # must never read as a turn from Darren.
+        history = attributed_history(
+            list(self._history[message.channel.id]), self._persona.name
+        )
         # ARCHE directs: run the message through the engines first.
         # TEMPE stamps, ERIE retrieves from the durable K-record,
         # KATIE registers the turn with a real KID, ELLE lists
         # derived lessons. The model call happens after the loop.
+        # The speaker is the resolved name (Elara / Darren / ...),
+        # so the record and the engine context both name them.
         ctx = self._engines.run(
             user_text=prompt,
             channel_id=message.channel.id,
             trigger="reply",
             author_id=message.author.id,
-            author_name=getattr(message.author, "display_name", "")
-            or getattr(message.author, "name", ""),
+            author_name=speaker,
+            self_name=self._persona.name,
+            self_description=self._persona.description,
+            addressee_names=tuple(addressees or ()),
         )
         try:
             reply = await generate_reply(
@@ -500,7 +611,9 @@ class VolshiBot(discord.Client):
                 model=self._config.model_name,
                 api_key=self._config.model_api_key,
                 meta_url=self._config.meta_model_api_url,
-                user_text=prompt,
+                user_text=attributed_user_text(
+                    speaker, list(addressees or ()), prompt
+                ),
                 history=history,
                 system_prompt=system_prompt or self._persona.system_prompt,
                 engine_context=ctx.to_text(),
@@ -526,10 +639,10 @@ class VolshiBot(discord.Client):
 
     def _record_exchange(
         self, channel_id: int, prompt: str, reply: str, ctx,
-        author_name: str = "",
+        author_name: str = "", speaker: str = "",
     ) -> None:
         # Short-term memory for the model (last 8 turns).
-        self._remember(channel_id, prompt, reply, ctx)
+        self._remember(channel_id, prompt, reply, ctx, speaker=speaker)
         # Durable memory: the reply goes in the K-record, and ELLE
         # derives any new lesson from the exchange.
         new_lessons = self._engines.record_reply(
@@ -540,16 +653,21 @@ class VolshiBot(discord.Client):
             self._log.info("elle derived lesson: %s", lesson)
 
     def _remember(
-        self, channel_id: int, prompt: str, reply: str, ctx
+        self, channel_id: int, prompt: str, reply: str, ctx,
+        speaker: str = "",
     ) -> None:
-        # Remember this exchange with its TEMPE provenance, so ERIE
-        # can retrieve it later with day + tick attached.
+        # Remember this exchange with its TEMPE provenance AND its
+        # speaker, so ERIE can retrieve it later with day + tick
+        # attached and the model never reads Elara's words as
+        # Darren's. A turn with no speaker stays "Someone".
         self._history[channel_id].append(
             {"role": "user", "content": prompt,
+             "speaker": speaker or "Someone",
              "day": ctx.stamp.absolute_day, "tick": ctx.stamp.tick}
         )
         self._history[channel_id].append(
             {"role": "assistant", "content": reply,
+             "speaker": self._persona.name,
              "day": ctx.stamp.absolute_day, "tick": ctx.stamp.tick}
         )
 

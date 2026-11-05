@@ -53,7 +53,7 @@ from .elle import ElleEngine
 from .erie import ErieResult, ErieRetriever
 from .katie import KatieError, KatieKernel, KatieRecord
 from .tempe import TempeSocket, TempeStamp
-from ..known_persons import known_persons_text
+from ..known_persons import identity_block, known_persons_text
 
 
 @dataclass
@@ -79,23 +79,44 @@ class EngineContext:
     record: KatieRecord
     erie: ErieResult
     lessons: list[str] = field(default_factory=list)
+    # Speaker attribution (2026-11-05 bot-to-bot fix): the model
+    # must always know who it is, who is speaking, and who was
+    # addressed — a bare message once made ARCHETRON ask "start
+    # chatting with who?" about Elara's own words to him.
+    self_name: str = ""
+    self_description: str = ""
+    addressee_names: tuple[str, ...] = ()
 
     def to_text(self) -> str:
         """Plain-language engine block, sent as a system message."""
         lines = [
             "ENGINE CONTEXT — this is the machine talking about itself, "
             "not a persona line:",
+        ]
+        if self.self_name:
+            lines.append(
+                identity_block(
+                    self_name=self.self_name,
+                    self_description=self.self_description,
+                    speaker_id=self.record.author_id,
+                    speaker_display=self.record.author_name,
+                    addressee_names=self.addressee_names,
+                )
+            )
+        lines.append(
             f"TEMPE: today is absolute day {self.stamp.absolute_day} "
             f"(year {self.stamp.year}, day {self.stamp.day_index + 1} of "
             f"{self.stamp.year_length}"
             + (" — the remainder day, day 365" if self.stamp.is_remainder_day else "")
             + f"). Tick {self.stamp.tick}. The day is the only constant.",
+        )
+        lines.append(
             "KATIE: this message is registered as event "
             f"{self.record.event_id}, KID {self.record.kid}, "
             f"trust {self.record.trust:.2f} (ungraded midpoint in v1). "
-            "The record is append-only; nothing here rewrites it.",
-            known_persons_text(),
-        ]
+            "The record is append-only; nothing here rewrites it."
+        )
+        lines.append(known_persons_text())
         if self.erie.found:
             lines.append(
                 "ERIE: from the durable K-record, with provenance: "
@@ -183,6 +204,7 @@ class EngineLoop:
             {
                 "role": t.role,
                 "content": t.content,
+                "speaker": t.author_name,
                 "day": t.day,
                 "tick": t.tick,
             }
@@ -214,6 +236,9 @@ class EngineLoop:
         trigger: str,
         author_id: int | None = None,
         author_name: str = "",
+        self_name: str = "",
+        self_description: str = "",
+        addressee_names: tuple[str, ...] = (),
     ) -> EngineContext:
         """Run one message through the engines, in order."""
         stamp = self.tempe.stamp()
@@ -234,6 +259,9 @@ class EngineLoop:
             record=record,
             erie=erie,
             lessons=self.elle.lessons(),
+            self_name=self_name,
+            self_description=self_description,
+            addressee_names=addressee_names,
         )
 
     def record_reply(
