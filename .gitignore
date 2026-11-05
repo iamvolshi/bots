@@ -1,0 +1,25 @@
+# Secrets — never commit these.
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Logs (local only)
+logs/
+*.log
+
+# Bot memory — the K-record, KID state, TEMPE tick state, lessons.
+# Local only, per persona. Never commit: this IS the bot's memory.
+data/
+
+# OS / editor
+.DS_Store
+.vscode/
+
+# Tests
+.pytest_cache/

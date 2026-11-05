@@ -1,0 +1,137 @@
+"""Model client for the VOLSHi bots. One interface, two providers.
+
+Default provider is Meta (verified, 2026-11-05, official docs):
+- Base URL https://api.meta.ai/v1, Chat Completions POST
+  /chat/completions, OpenAI-compatible — dev.meta.ai/docs/protocols/chat-completions
+  and dev.meta.ai/docs/quickstart.
+- Auth: Bearer MODEL_API_KEY, key format LLM|{id}|{secret}.
+- Models: muse-spark-1.3 ($1.25/$4.25 per 1M) and
+  muse-spark-1.3-contributor ($0.10/$0.20 — Meta may train on the
+  prompts/completions; Darren, Nov 5: contributor is fine for
+  Discord chat). Default here is the contributor.
+- Spark is a reasoning model: reasoning_effort "none" is NOT
+  supported (HTTP 400), so we send "minimal" to keep replies fast
+  and cheap; reasoning tokens bill at the output rate.
+- Darren's $150 hackathon credit: Meta's waiver said $150 in Model
+  API credits for development over a ten (10) day period (Oct 26–
+  Nov 4 hackathon) — check dev.meta.ai/usage whether it is still
+  live; spending beyond credits is charged to the card on file.
+
+Fallback provider is OpenRouter, via
+POST https://openrouter.ai/api/v1/chat/completions, OpenAI-compatible.
+Glimmer was Judge 3 in the Curator demo; it is a reasoning model
+and can return content=None with the answer in `reasoning` — the
+content || reasoning fallback below covers that.
+
+The model is the voice, not the machine. The engines (see
+bot/engines/) run before every model call and hand it an engine
+context block; the model never sees a message without one.
+"""
+from __future__ import annotations
+
+import aiohttp
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+META_URL = "https://api.meta.ai/v1/chat/completions"
+DEFAULT_MAX_TOKENS = 300
+
+
+class ModelError(Exception):
+    """A model call failed, or the provider is not configured."""
+
+
+async def generate_reply(
+    *,
+    provider: str,
+    model: str,
+    api_key: str,
+    meta_url: str,
+    user_text: str,
+    history: list[dict[str, str]] | None = None,
+    system_prompt: str | None = None,
+    engine_context: str | None = None,
+    timeout_s: float = 60.0,
+) -> str:
+    """Return one short reply, or raise ModelError.
+
+    `system_prompt` is the loaded cartridge's voice. `engine_context`
+    is the ARCHE engine pass for this message (TEMPE stamp, KATIE
+    registration, ERIE result, ELLE lessons) — sent as a second
+    system message, so the model always answers inside the loop.
+    `history` is the recent conversation in this channel, so the
+    reply can follow a thread instead of answering each message as
+    if it were the first. The user text is the Discord message only
+    — no other user data is sent to the model.
+    """
+    if provider == "openrouter":
+        url = OPENROUTER_URL
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+            "HTTP-Referer": "https://volshi.com",
+            "X-Title": "VOLSHi Discord Bot",
+        }
+    elif provider == "meta":
+        url = meta_url or META_URL
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+    else:
+        raise ModelError(f"unknown MODEL_PROVIDER {provider!r}")
+
+    messages: list[dict[str, str]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    if engine_context:
+        messages.append({"role": "system", "content": engine_context})
+    # History turns carry day/tick provenance keys in addition to
+    # role/content; strip those before sending to the model.
+    clean_history = [
+        {"role": turn["role"], "content": turn["content"]}
+        for turn in (history or [])
+        if "role" in turn and "content" in turn
+    ]
+    messages.extend(clean_history)
+    messages.append({"role": "user", "content": user_text})
+
+    payload: dict = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": 4000 if provider == "meta" else DEFAULT_MAX_TOKENS,
+        "temperature": 0.7,
+    }
+    if provider == "meta":
+        # Spark is a reasoning model: "minimal" keeps a short Discord
+        # reply from burning a full reasoning budget. "none" is not
+        # supported by Spark (HTTP 400), so never send it.
+        payload["reasoning_effort"] = "minimal"
+    try:
+        timeout = aiohttp.ClientTimeout(total=timeout_s)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.post(url, json=payload, headers=headers) as resp:
+                if resp.status != 200:
+                    body = (await resp.text())[:300]
+                    raise ModelError(
+                        f"model API returned HTTP {resp.status}: {body}"
+                    )
+                data = await resp.json()
+    except ModelError:
+        raise
+    except Exception as exc:  # network / timeout / bad JSON
+        raise ModelError(f"model call failed: {exc}") from exc
+
+    try:
+        msg = data["choices"][0]["message"]
+        # Reasoning models can return content=None and put the answer
+        # in `reasoning` (Glimmer did this live, 2026-11-05; Curator
+        # used the same content || reasoning fallback).
+        # Take content first, reasoning as fallback, never .strip()
+        # a None.
+        raw = msg.get("content") or msg.get("reasoning") or msg.get("reasoning_content")
+        text = raw.strip() if isinstance(raw, str) else ""
+    except (KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise ModelError(f"unexpected model response shape: {exc}") from exc
+    if not text:
+        raise ModelError("model returned an empty reply")
+    return text

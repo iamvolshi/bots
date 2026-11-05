@@ -1,0 +1,479 @@
+"""KATIE — the K-record, as a faithful Python PORT of the Rust engine.
+
+Source of truth: ~/workspace/katie-repo/ (volshi-ai/KATIE, crate
+katie 0.1.0), src/kid.rs + src/store.rs. The Rust kernel has no
+FFI/CLI/HTTP surface, so this bot cannot call it — this file ports
+the parts the bot needs, and labels every deviation. What is
+faithfully ported (same bytes, same math):
+- KID minting: birth_tick + born_at_unix + seq, three u64s packed
+  big-endian and base64url-encoded — a 32-char kid_tag (kid.rs:33,
+  store.rs kid_tag). kid_split decodes it back.
+- Hash chain: SHA-256 over the entry's immutable core plus the
+  previous entry's hash, fields joined with 0x1f, genesis "GENESIS"
+  (store.rs hash_entry). k_end is excluded from the hash by design.
+- Authority 0-9, trust = authority / 9 (the 0.0-1.0 grid).
+- Fail closed: no KID, no read, no write. register/append refuse
+  before birth; a tampered chain refuses to boot.
+
+PORT deviations from the Rust store (deliberate, labelled):
+- Storage is a JSONL file, not Postgres. One file per persona
+  kernel, under the bot's data dir — no database on Darren's box.
+- One GLOBAL hash chain per file, not one chain per (kid,
+  subject) as in Rust. The file is per-kernel, so the chain is
+  still per-kernel; per-subject chains would need one file per
+  subject for the same guarantee.
+- k_end is never closed in the JSONL file: entries are immutable
+  lines, so an entry's interval stays open (k_end None). A newer
+  entry for the same subject names the entry it supersedes in its
+  `supersedes` field instead of mutating the old line. The record
+  stays append-only — nothing here rewrites a line.
+- TEK mapping: tek_t = wall-clock unix seconds, tek_e = 0,
+  tek_k = k_start (the trifecta mirror's mapping, not the Rust
+  kernel's tick/epoch/knowledge triple — the Rust kernel's TEK
+  lives in kernel.rs and has no Python surface).
+- pool = 0 in v1 (unused in this port; Rust carries a pool id).
+- seq is random 63-bit at birth (Rust: process-local counter —
+  the survey's own caveat is that two kernels born in the same
+  tick and second collide). Stored, stable across restarts.
+- Turn text is a 13th hash part, after prev_hash (Rust has no
+  free-text content field). Without it, editing a turn's text
+  would pass verification — the tamper test proves it does not.
+
+Trust — the named socket: every entry carries `trust` on the
+0.0-1.0 grid. v1 scores nothing: ordinary turns are recorded at
+the ungraded midpoint (authority 5, trust 5/9 ≈ 0.56) and the
+regrade path (append a regrade entry, never edit) exists for a
+later scoring step. No trust value in v1 is a measurement.
+
+What is stored: turns ARE stored with their text, in the local
+data dir only (gitignored, never committed). v1 of the live bots
+logged metadata only; that made resume impossible, and resume is
+the point of this repo — a record you cannot read back is not a
+memory. Nothing in the K-record is sent anywhere except to the
+model as engine context for the persona's own replies.
+
+Birth: one KID per persona kernel, minted once at first boot and
+persisted in katie-state.json. A restart loads the same KID — the
+kernel is reborn only if its state file is gone.
+"""
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .kid import GENESIS_HASH, KID, hash_entry, new_event_id
+from .tempe import TempeStamp
+
+# v1 trust socket: ungraded midpoint. Authority 5 of 9, trust 5/9.
+DEFAULT_AUTHORITY = 5
+
+# Entry states (Rust record.rs: WILD/CANDIDATE/GREYBOX/MATURE/REVOKED).
+# A turn arrives WILD (unassessed); regrade moves it, by appending.
+STATE_WILD = "WILD"
+STATE_CANDIDATE = "CANDIDATE"
+STATE_MATURE = "MATURE"
+STATE_REVOKED = "REVOKED"
+
+# Subjects recorded in the K-record.
+SUBJECT_TURN = "turn"
+SUBJECT_SESSION = "session"
+SUBJECT_REGRADE = "regrade"
+
+
+class KatieError(Exception):
+    """KATIE refused: no KID, a tampered chain, or a bad record."""
+
+@dataclass(frozen=True)
+class KatieRecord:
+    """One K-record entry, as stored (one JSONL line)."""
+
+    event_id: str
+    kid: str
+    subject: str
+    state: str
+    authority: int
+    trust: float
+    k_start: int
+    k_end: int | None
+    tek_t: int
+    tek_e: int
+    tek_k: int
+    evidence: list[str]
+    reason: str
+    prev_hash: str
+    entry_hash: str
+    day: int
+    tick: int
+    channel_id: int
+    author_id: int | None = None
+    author_name: str = ""
+    role: str = ""
+    content: str = ""
+    supersedes: str | None = None
+
+    def to_line(self) -> str:
+        return json.dumps(
+            {
+                "event_id": self.event_id,
+                "kid": self.kid,
+                "subject": self.subject,
+                "state": self.state,
+                "authority": self.authority,
+                "trust": self.trust,
+                "k_start": self.k_start,
+                "k_end": self.k_end,
+                "tek_t": self.tek_t,
+                "tek_e": self.tek_e,
+                "tek_k": self.tek_k,
+                "evidence": self.evidence,
+                "reason": self.reason,
+                "prev_hash": self.prev_hash,
+                "entry_hash": self.entry_hash,
+                "day": self.day,
+                "tick": self.tick,
+                "channel_id": self.channel_id,
+                "author_id": self.author_id,
+                "author_name": self.author_name,
+                "role": self.role,
+                "content": self.content,
+                "supersedes": self.supersedes,
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+
+    @classmethod
+    def from_line(cls, line: str) -> KatieRecord:
+        data = json.loads(line)
+        return cls(**{f: data.get(f) for f in cls.__dataclass_fields__})
+
+
+@dataclass
+class KatieKernel:
+    """One persona's KATIE kernel: born once, then append-only.
+
+    data_dir holds katie-state.json (the KID + next k) and
+    k-record.jsonl (the chain). Birth mints the KID; a restart
+    loads it back — the kernel is not reborn.
+    """
+
+    data_dir: Path
+    kid: KID | None = None
+    _next_k: int = 0
+    _prev_hash: str = GENESIS_HASH
+    _entries: list[KatieRecord] = field(default_factory=list)
+
+    @property
+    def state_path(self) -> Path:
+        return self.data_dir / "katie-state.json"
+
+    @property
+    def record_path(self) -> Path:
+        return self.data_dir / "k-record.jsonl"
+
+    @property
+    def born(self) -> bool:
+        return self.kid is not None
+
+    def boot(self, birth_tick: int) -> KID:
+        """Load the kernel (same KID as last run) or birth it.
+
+        Also loads the chain and verifies it. A hash failure is a
+        hard refusal — a tampered record is never silently
+        extended. A torn last line (crash mid-append, unparseable
+        JSON) is dropped with the loss logged by the caller: that
+        is a torn write, not tampering.
+        """
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        if self.state_path.is_file():
+            saved = json.loads(self.state_path.read_text(encoding="utf-8"))
+            self.kid = KID(
+                birth_tick=int(saved["birth_tick"]),
+                born_at_unix=int(saved["born_at_unix"]),
+                seq=int(saved["seq"]),
+            )
+            self._next_k = int(saved.get("next_k", 0))
+        else:
+            self.kid = KID.mint(birth_tick=birth_tick)
+            self._next_k = 0
+            self._save_state()
+        self._load_chain()
+        return self.kid
+
+    def _save_state(self) -> None:
+        assert self.kid is not None
+        tmp = self.state_path.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "birth_tick": self.kid.birth_tick,
+                    "born_at_unix": self.kid.born_at_unix,
+                    "seq": self.kid.seq,
+                    "kid_tag": self.kid.tag,
+                    "next_k": self._next_k,
+                },
+                sort_keys=True,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(self.state_path)
+
+    def _load_chain(self) -> None:
+        """Read the chain back; verify hashes + k contiguity.
+
+        Returns the number of torn lines dropped (0 normally).
+        Raises KatieError on a hash or contiguity failure.
+        """
+        self._entries = []
+        self._prev_hash = GENESIS_HASH
+        if not self.record_path.is_file():
+            return
+        raw_lines = self.record_path.read_text(encoding="utf-8").splitlines()
+        torn = 0
+        lines: list[str] = []
+        for line in raw_lines:
+            if not line.strip():
+                continue
+            try:
+                json.loads(line)
+            except ValueError:
+                torn += 1  # torn tail: crash mid-append, not tampering
+                continue
+            lines.append(line)
+        for index, line in enumerate(lines):
+            record = KatieRecord.from_line(line)
+            if record.kid != self.kid.tag:
+                raise KatieError(
+                    f"k-record line {index}: kid mismatch "
+                    f"(record belongs to another kernel)"
+                )
+            if record.k_start != index:
+                raise KatieError(
+                    f"k-record line {index}: k_start {record.k_start} "
+                    f"breaks contiguity (expected {index})"
+                )
+            if record.prev_hash != self._prev_hash:
+                raise KatieError(
+                    f"k-record line {index}: prev_hash break — "
+                    f"chain tampered or torn"
+                )
+            recomputed = hash_entry(
+                kid=record.kid,
+                subject=record.subject,
+                state=record.state,
+                authority=record.authority,
+                pool=0,
+                k_start=record.k_start,
+                tek_t=record.tek_t,
+                tek_e=record.tek_e,
+                tek_k=record.tek_k,
+                evidence_json=json.dumps(
+                    record.evidence, ensure_ascii=False, separators=(",", ":")
+                ),
+                reason=record.reason,
+                prev_hash=record.prev_hash,
+                content=record.content,
+            )
+            if recomputed != record.entry_hash:
+                raise KatieError(
+                    f"k-record line {index}: entry_hash mismatch — "
+                    f"chain tampered"
+                )
+            self._entries.append(record)
+            self._prev_hash = record.entry_hash
+        self._next_k = len(self._entries)
+        if torn:
+            # Rewrite is NOT allowed for entries — but a torn tail
+            # was never a complete entry. Drop it by truncating
+            # the file to the verified lines, and say so.
+            self.record_path.write_text(
+                "".join(line + "\n" for line in lines), encoding="utf-8"
+            )
+        self._torn_dropped = torn
+
+    @property
+    def torn_dropped(self) -> int:
+        return getattr(self, "_torn_dropped", 0)
+
+    def verify_chain(self) -> tuple[bool, str]:
+        """Re-verify the in-memory chain: hashes, links, contiguity."""
+        prev = GENESIS_HASH
+        for index, record in enumerate(self._entries):
+            if record.k_start != index or record.prev_hash != prev:
+                return False, f"line {index}: link break"
+            recomputed = hash_entry(
+                kid=record.kid,
+                subject=record.subject,
+                state=record.state,
+                authority=record.authority,
+                pool=0,
+                k_start=record.k_start,
+                tek_t=record.tek_t,
+                tek_e=record.tek_e,
+                tek_k=record.tek_k,
+                evidence_json=json.dumps(
+                    record.evidence, ensure_ascii=False, separators=(",", ":")
+                ),
+                reason=record.reason,
+                prev_hash=record.prev_hash,
+                content=record.content,
+            )
+            if recomputed != record.entry_hash:
+                return False, f"line {index}: hash mismatch"
+            prev = record.entry_hash
+        return True, f"{len(self._entries)} entries, chain intact"
+
+    def _append(
+        self,
+        *,
+        stamp: TempeStamp,
+        subject: str,
+        state: str,
+        reason: str,
+        channel_id: int,
+        role: str = "",
+        content: str = "",
+        author_id: int | None = None,
+        author_name: str = "",
+        authority: int = DEFAULT_AUTHORITY,
+        evidence: list[str] | None = None,
+        supersedes: str | None = None,
+    ) -> KatieRecord:
+        if self.kid is None:
+            raise KatieError("KATIE refused: no KID — kernel not born")
+        evidence = list(evidence or [])
+        k_start = self._next_k
+        tek_t = int(time.time())
+        entry_hash = hash_entry(
+            kid=self.kid.tag,
+            subject=subject,
+            state=state,
+            authority=authority,
+            pool=0,
+            k_start=k_start,
+            tek_t=tek_t,
+            tek_e=0,
+            tek_k=k_start,
+            evidence_json=json.dumps(
+                evidence, ensure_ascii=False, separators=(",", ":")
+            ),
+            reason=reason,
+            prev_hash=self._prev_hash,
+            content=content,
+        )
+        record = KatieRecord(
+            event_id=new_event_id(),
+            kid=self.kid.tag,
+            subject=subject,
+            state=state,
+            authority=authority,
+            trust=authority / 9,
+            k_start=k_start,
+            k_end=None,
+            tek_t=tek_t,
+            tek_e=0,
+            tek_k=k_start,
+            evidence=evidence,
+            reason=reason,
+            prev_hash=self._prev_hash,
+            entry_hash=entry_hash,
+            day=stamp.absolute_day,
+            tick=stamp.tick,
+            channel_id=channel_id,
+            author_id=author_id,
+            author_name=author_name,
+            role=role,
+            content=content,
+            supersedes=supersedes,
+        )
+        with self.record_path.open("a", encoding="utf-8") as fh:
+            fh.write(record.to_line() + "\n")
+        self._entries.append(record)
+        self._prev_hash = entry_hash
+        self._next_k += 1
+        self._save_state()
+        return record
+
+    def register_turn(
+        self,
+        *,
+        stamp: TempeStamp,
+        channel_id: int,
+        role: str,
+        content: str,
+        author_id: int | None = None,
+        author_name: str = "",
+        trigger: str = "reply",
+    ) -> KatieRecord:
+        """Register one conversation turn at birth. Fail closed."""
+        prior = self.last_turn(channel_id)
+        return self._append(
+            stamp=stamp,
+            subject=SUBJECT_TURN,
+            state=STATE_WILD,
+            reason=f"{role} turn ({trigger})",
+            channel_id=channel_id,
+            role=role,
+            content=content,
+            author_id=author_id,
+            author_name=author_name,
+            evidence=[author_name] if author_name else [],
+            supersedes=prior.event_id if prior is not None else None,
+        )
+
+    def register_session(
+        self, *, stamp: TempeStamp, reason: str, channel_id: int = 0
+    ) -> KatieRecord:
+        """Append a boot / exit session record (exit-append)."""
+        return self._append(
+            stamp=stamp,
+            subject=SUBJECT_SESSION,
+            state=STATE_WILD,
+            reason=reason,
+            channel_id=channel_id,
+            evidence=[],
+        )
+
+    def regrade(
+        self, *, stamp: TempeStamp, event_id: str, authority: int,
+        reason: str,
+    ) -> KatieRecord:
+        """Regrade by appending — never by editing the old entry."""
+        if not 0 <= authority <= 9:
+            raise KatieError(f"authority must be 0-9, got {authority}")
+        target = next(
+            (e for e in self._entries if e.event_id == event_id), None
+        )
+        if target is None:
+            raise KatieError(f"regrade refused: unknown event {event_id}")
+        return self._append(
+            stamp=stamp,
+            subject=SUBJECT_REGRADE,
+            state=STATE_CANDIDATE,
+            reason=reason,
+            channel_id=target.channel_id,
+            authority=authority,
+            evidence=[event_id],
+            supersedes=event_id,
+        )
+
+    # -- reads (resume + retrieval pool) ----------------------------
+
+    def entries(self) -> list[KatieRecord]:
+        return list(self._entries)
+
+    def turns(self, channel_id: int | None = None) -> list[KatieRecord]:
+        turns = [e for e in self._entries if e.subject == SUBJECT_TURN]
+        if channel_id is not None:
+            turns = [e for e in turns if e.channel_id == channel_id]
+        return turns
+
+    def last_turn(self, channel_id: int) -> KatieRecord | None:
+        channel_turns = self.turns(channel_id)
+        return channel_turns[-1] if channel_turns else None
+
+    def sessions(self) -> list[KatieRecord]:
+        return [e for e in self._entries if e.subject == SUBJECT_SESSION]

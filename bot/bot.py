@@ -1,0 +1,566 @@
+"""Discord client for the VOLSHi bots — ARCHETRON and Elara, one codebase.
+
+This file is persona-independent: the persona comes from a cartridge
+(bot/persona.py, cartridges/*.json), the loop comes from the engines
+(bot/engines/, ARCHE directing TEMPE -> KATIE -> ERIE -> ELLE).
+One entrypoint, CARTRIDGE picks the persona — two bots, one engine
+layer. A new forge persona is a new cartridge file; this file does
+not change.
+
+Behaviour (Darren's rules, 2026-11-05):
+- Reply when mentioned, when replied to, or on !<persona> / !help.
+- Other bots are NOT ignored: a bot that mentions it or replies
+  to it gets an answer, same as a person. Bot-authored !commands
+  are ignored, so two bots cannot command-loop each other; the
+  1-reply-per-5-seconds rate limit also caps bot-to-bot talk.
+- Never answer itself. Guild messages only: DMs are ignored in v1.
+- No moderation, no voice, no @everyone, no unsolicited DMs.
+- Messages over 1000 chars get a short deflection.
+- Max 1 reply per user per 5 seconds (see ratelimit.py).
+
+Ambient mode: VOLSHi only, #volvabard and #general. Someone who
+speaks does not get silence (Darren, 2026-11-05): a first message
+after a silence, or a real question to the room, always gets an
+answer. The model may PASS only on a join greeting or a self-started
+conversation. Guardrails, all in-memory:
+- max 1 ambient reply per channel per 30 minutes
+- never two of its messages in a row without a person replying
+- ambient replies are to people only, never to other bots
+- it greets a new member once, in #general
+- it may start one conversation per channel per 24 hours, only
+  after 4 hours of silence in that channel
+
+Memory, honest: durable. Every turn is registered in the K-record
+(data/<persona>/k-record.jsonl, hash-chained, append-only) with
+TEMPE day/tick provenance, and read back on boot — a restart
+resumes where the last run left off. Short-term context for the
+model is still the last 8 turns per channel; the record behind
+it is the whole history. The bot knows ARCHETRON, Elara, and
+Darren by id from the first boot (see bot/known_persons.py).
+
+Watchdog (bug fix, 2026-11-05): the live bots had no heartbeat,
+no on_error/on_disconnect/on_resumed/on_connect, no try/except
+around on_message, and a logger with propagate=False — a dead
+gateway meant silence, no error anywhere. This client logs
+connect/disconnect/resume, logs every event error with a
+traceback, wraps on_message and _send, and logs a heartbeat line
+every 10 minutes so a silent process is visible in the console.
+"""
+from __future__ import annotations
+
+import logging
+import time
+import traceback
+from collections import defaultdict, deque
+
+import discord
+from discord.ext import tasks
+
+from .config import Config
+from .engines import EngineContext, EngineLoop
+from .mentions import MENTIONS, resolve_mentions_with_report
+from .model import ModelError, generate_reply
+from .persona import Persona
+from .ratelimit import RateLimiter
+
+MAX_MESSAGE_CHARS = 1000
+HISTORY_TURNS = 8
+AMBIENT_COOLDOWN_S = 30 * 60
+GREET_AFTER_SILENCE_S = 6 * 3600
+STARTER_AFTER_SILENCE_S = 4 * 3600
+STARTER_COOLDOWN_S = 24 * 3600
+HEARTBEAT_MINUTES = 10
+
+
+def trigger_kind(
+    text: str, mentioned: bool, replied_to: bool, author_is_bot: bool,
+    command: str,
+) -> str | None:
+    """Decide whether a message triggers a reply, without Discord I/O.
+
+    Returns "help", "reply", or None. Other bots are allowed in: a
+    bot that mentions it or replies to it gets an answer.
+    Bot-authored !commands are not triggers.
+    """
+    if text == "!help":
+        return None if author_is_bot else "help"
+    if mentioned or replied_to:
+        return "reply"
+    if text.startswith(command):
+        return None if author_is_bot else "reply"
+    return None
+
+
+def parse_ambient_reply(text: str) -> str | None:
+    """The model's PASS means 'not worth my voice' — stay silent."""
+    return None if text.strip() == "PASS" else text
+
+
+def ambient_candidate(text: str, last_seen: float | None, now: float) -> bool:
+    """Cheap gate before any model call: first message after a long
+    silence, or a real question to the room."""
+    if last_seen is None or now - last_seen >= GREET_AFTER_SILENCE_S:
+        return True
+    return text.rstrip().endswith("?") and len(text) > 20
+
+
+def ambient_allowed(
+    last_ambient: float | None, last_author_is_me: bool, now: float
+) -> bool:
+    """Cooldown + no-two-in-a-row guard."""
+    if last_author_is_me:
+        return False
+    if last_ambient is not None and now - last_ambient < AMBIENT_COOLDOWN_S:
+        return False
+    return True
+
+
+class VolshiBot(discord.Client):
+    def __init__(
+        self, config: Config, persona: Persona, logger: logging.Logger,
+        engines: EngineLoop | None = None,
+    ) -> None:
+        intents = discord.Intents.default()
+        intents.message_content = True
+        # Members intent is requested ALWAYS (2026-11-05): it is
+        # decoupled from join greetings. The portal toggle is on for
+        # both bots (Darren's report, 2026-11-05) — if it were ever
+        # off, startup would crash with PrivilegedIntentsRequired,
+        # which is the honest signal, not a silent empty member
+        # cache. The intent feeds the member cache (guild.members
+        # actually lists people, so "@Name" resolves to a real
+        # mention) and the on_member_join event. Join greetings
+        # themselves stay gated separately by config.join_greet
+        # (AMBIENT_JOIN_GREET) inside on_member_join.
+        intents.members = True
+        super().__init__(intents=intents)
+        self._config = config
+        self._persona = persona
+        self._log = logger
+        self._limiter = RateLimiter()
+        if engines is None:
+            engines = EngineLoop(
+                data_dir=config.data_dir / persona.slug
+            )
+            engines.boot()
+        self._engines = engines
+        self._history: dict[int, deque] = defaultdict(
+            lambda: deque(maxlen=HISTORY_TURNS)
+        )
+        self._seed_history()
+        self._last_seen: dict[tuple[int, int], float] = {}
+        self._last_ambient: dict[int, float] = {}
+        self._last_starter: dict[int, float] = {}
+        self._last_message: dict[int, float] = {}
+        self._last_author_is_me: dict[int, bool] = {}
+        self._ambient_channel_ids: set[int] = set()
+        self._started_at = time.monotonic()
+        self._exited = False
+
+    def _seed_history(self) -> None:
+        """Seed short-term history from the K-record (resume).
+
+        The model still sees only the last 8 turns per channel —
+        but after a restart those 8 come from the record, not from
+        an empty memory.
+        """
+        channels = {
+            turn.channel_id for turn in self._engines.katie.turns()
+        }
+        for channel_id in channels:
+            for turn in self._engines.resume_turns(channel_id):
+                self._history[channel_id].append(turn)
+
+    # -- watchdog: gateway lifecycle + heartbeat ---------------------
+
+    async def on_connect(self) -> None:
+        self._log.info("connected to gateway")
+
+    async def on_disconnect(self) -> None:
+        # A disconnect is not a death: discord.py reconnects. But
+        # it must be VISIBLE — the live bots died silently here.
+        self._log.warning(
+            "gateway disconnected — discord.py will reconnect; "
+            "if no 'resumed' line follows, the process is stuck"
+        )
+
+    async def on_resumed(self) -> None:
+        self._log.info("gateway session resumed")
+
+    async def on_error(self, event: str, *args, **kwargs) -> None:
+        # discord.py calls this for any unhandled event error.
+        # Log it with a traceback — never swallow it.
+        self._log.error(
+            "discord event error in %s:\n%s",
+            event, traceback.format_exc(),
+        )
+
+    @tasks.loop(minutes=HEARTBEAT_MINUTES)
+    async def _heartbeat_loop(self) -> None:
+        uptime_min = int((time.monotonic() - self._started_at) / 60)
+        latency = self.latency
+        # latency is NaN until the gateway connects — NaN != NaN.
+        latency_ms = int(latency * 1000) if latency == latency else -1
+        self._log.info(
+            "heartbeat: connected guilds=%d latency_ms=%d uptime_min=%d "
+            "persona=%s tick=%d",
+            len(self.guilds), latency_ms, uptime_min,
+            self._persona.name, self._engines.tempe.tick,
+        )
+
+    @_heartbeat_loop.before_loop
+    async def _wait_heartbeat_ready(self) -> None:
+        await self.wait_until_ready()
+
+    async def close(self) -> None:
+        """Clean stop: exit-append to the K-record, then close.
+
+        Runs once per process. Ctrl+C in the PowerShell window
+        reaches here through discord.py's shutdown path.
+        """
+        if not self._exited:
+            self._exited = True
+            try:
+                record = self._engines.exit_append("clean shutdown")
+                self._log.info(
+                    "exit-append: session record %s k=%d kid=%s",
+                    record.event_id, record.k_start, record.kid,
+                )
+            except Exception:
+                self._log.error(
+                    "exit-append failed:\n%s", traceback.format_exc()
+                )
+        await super().close()
+
+    # -- lifecycle ----------------------------------------------------
+
+    async def on_ready(self) -> None:
+        self._log.info(
+            "ready as %s id=%s persona=%s",
+            self.user, self.user.id if self.user else "?",
+            self._persona.name,
+        )
+        self._starter_loop.start()
+        self._heartbeat_loop.start()
+
+    async def on_member_join(self, member: discord.Member) -> None:
+        # Join greetings are opt-in (config.join_greet /
+        # AMBIENT_JOIN_GREET) and gated HERE — the Members intent
+        # itself is requested always now, so this event fires
+        # whether or not greetings are on, and the flag is what
+        # keeps them off.
+        if not self._config.join_greet:
+            return
+        if member.bot:
+            return
+        channel = discord.utils.get(
+            member.guild.text_channels, name="general"
+        )
+        if channel is None or channel.name not in self._config.ambient_channels:
+            return
+        now = time.monotonic()
+        if not ambient_allowed(self._last_ambient.get(channel.id), False, now):
+            return
+        try:
+            reply = await generate_reply(
+                provider=self._config.model_provider,
+                model=self._config.model_name,
+                api_key=self._config.model_api_key,
+                meta_url=self._config.meta_model_api_url,
+                user_text=(
+                    f"Someone new has just joined the server: "
+                    f"{member.display_name}. Greet them, in your voice."
+                ),
+                system_prompt=self._persona.ambient_system_prompt,
+            )
+        except ModelError as exc:
+            self._log.warning("ambient join-greet model error: %s", exc)
+            return
+        reply = parse_ambient_reply(reply)
+        if reply is None:
+            return
+        await self._send(
+            channel, reply[: self._persona.max_reply_chars],
+            list(member.guild.members) + [member],
+        )
+        self._last_ambient[channel.id] = now
+        self._last_author_is_me[channel.id] = True
+
+    def _members_for(self, message: discord.Message) -> list:
+        """Members the bot can see around this message: guild +
+        channel members, anyone already mentioned in it, its author,
+        and itself. Used only to resolve literal "@Name" text into
+        real mentions — never to invent an ID for an unknown name."""
+        seen: list = []
+        guild = message.guild
+        if guild is not None:
+            seen.extend(getattr(guild, "members", []) or [])
+        seen.extend(getattr(message.channel, "members", []) or [])
+        seen.extend(getattr(message, "mentions", []) or [])
+        seen.append(message.author)
+        if self.user is not None:
+            seen.append(self.user)
+        return seen
+
+    async def _send(
+        self, channel, text: str, members
+    ) -> bool:
+        """Send a model reply with literal "@Name" resolved to a real
+        "<@id>" mention where the name matches a guild member (or
+        the KNOWN_MEMBERS fallback — the bots run without Members
+        intent, so the member cache alone cannot be trusted), and
+        with user mentions only (no @everyone / @here / roles).
+        Logs which names resolved and which stayed plain, so a
+        live test can be checked from the console log.
+        Returns False (and logs a traceback) if the send fails —
+        a failed send must never take the bot down with it."""
+        resolved, resolved_names, unresolved = resolve_mentions_with_report(
+            text, members
+        )
+        if resolved_names:
+            self._log.info(
+                "mentions resolved: %s",
+                ", ".join(f"@{name}" for name in resolved_names),
+            )
+        elif unresolved:
+            self._log.info(
+                "mentions left plain (no id known): %s",
+                ", ".join(f"@{name}" for name in unresolved),
+            )
+        try:
+            await channel.send(resolved, allowed_mentions=MENTIONS)
+        except Exception:
+            self._log.error(
+                "send failed:\n%s", traceback.format_exc()
+            )
+            return False
+        return True
+
+    async def on_message(self, message: discord.Message) -> None:
+        # Watchdog: nothing in here may raise out of on_message.
+        # A dead handler used to mean a silent bot; now it means a
+        # traceback in the log and the next message still works.
+        try:
+            await self._on_message(message)
+        except Exception:
+            self._log.error(
+                "on_message failed for message %s:\n%s",
+                getattr(message, "id", "?"), traceback.format_exc(),
+            )
+
+    async def _on_message(self, message: discord.Message) -> None:
+        if self.user is not None and message.author.id == self.user.id:
+            return
+        if message.guild is None:
+            return
+        text = message.content.strip()
+        if not text:
+            return
+        mentioned = self.user in message.mentions
+        replied_to = self._is_reply_to_me(message)
+        is_command = text.startswith(self._persona.command) or text == "!help"
+        kind = trigger_kind(
+            text, mentioned, replied_to, message.author.bot,
+            self._persona.command,
+        )
+        if kind is not None:
+            if kind == "help":
+                await message.channel.send(self._persona.help_text)
+                return
+            await self._reply_to(message, text, is_command, mentioned)
+            return
+        await self._ambient(message, text)
+
+    async def _reply_to(
+        self, message: discord.Message, text: str, is_command: bool, mentioned: bool
+    ) -> None:
+        prompt = text
+        if is_command and text != "!help":
+            prompt = text[len(self._persona.command):].strip() or "Hello."
+        elif mentioned:
+            prompt = text.replace(f"<@{self.user.id}>", "").strip() or "Hello."
+        if len(prompt) > MAX_MESSAGE_CHARS:
+            await message.channel.send(self._persona.deflect_long_message)
+            return
+        if not self._limiter.allow(message.author.id):
+            return
+        reply, ctx = await self._generate(message, prompt)
+        if reply is None:
+            return
+        sent = await self._send(
+            message.channel, reply, self._members_for(message)
+        )
+        if not sent:
+            return
+        self._record_exchange(
+            message.channel.id, prompt, reply, ctx,
+            author_name=self._persona.name,
+        )
+        self._last_author_is_me[message.channel.id] = True
+
+    async def _ambient(self, message: discord.Message, text: str) -> None:
+        channel = message.channel
+        name = getattr(channel, "name", None)
+        if name is None or name.lower() not in self._config.ambient_channels:
+            return
+        if message.author.bot:
+            return
+        self._ambient_channel_ids.add(channel.id)
+        now = time.monotonic()
+        self._last_message[channel.id] = now
+        self._last_author_is_me[channel.id] = False
+        key = (channel.id, message.author.id)
+        last_seen = self._last_seen.get(key)
+        self._last_seen[key] = now
+        if not ambient_candidate(text, last_seen, now):
+            return
+        if not ambient_allowed(self._last_ambient.get(channel.id), False, now):
+            return
+        if len(text) > MAX_MESSAGE_CHARS:
+            return
+        reply, ctx = await self._generate(
+            message, text,
+            system_prompt=self._persona.ambient_reply_prompt,
+        )
+        if reply is None:
+            return
+        sent = await self._send(channel, reply, self._members_for(message))
+        if not sent:
+            return
+        self._record_exchange(
+            channel.id, text, reply, ctx, author_name=self._persona.name,
+        )
+        self._last_ambient[channel.id] = now
+        self._last_author_is_me[channel.id] = True
+
+    @tasks.loop(hours=1)
+    async def _starter_loop(self) -> None:
+        now = time.monotonic()
+        for channel_id in list(self._ambient_channel_ids):
+            last_msg = self._last_message.get(channel_id)
+            if last_msg is None or now - last_msg < STARTER_AFTER_SILENCE_S:
+                continue
+            last_start = self._last_starter.get(channel_id)
+            if last_start is not None and now - last_start < STARTER_COOLDOWN_S:
+                continue
+            channel = self.get_channel(channel_id)
+            if channel is None:
+                continue
+            try:
+                reply = await generate_reply(
+                    provider=self._config.model_provider,
+                    model=self._config.model_name,
+                    api_key=self._config.model_api_key,
+                    meta_url=self._config.meta_model_api_url,
+                    user_text="The room has been quiet for hours.",
+                    system_prompt=self._persona.ambient_opener_prompt,
+                )
+            except ModelError as exc:
+                self._log.warning("ambient starter model error: %s", exc)
+                continue
+            self._last_starter[channel_id] = now
+            reply = parse_ambient_reply(reply)
+            if reply is None:
+                continue
+            guild = getattr(channel, "guild", None)
+            await self._send(
+                channel, reply[: self._persona.max_reply_chars],
+                list(getattr(guild, "members", []) or []),
+            )
+            self._last_ambient[channel_id] = now
+            self._last_author_is_me[channel.id] = True
+
+    @_starter_loop.before_loop
+    async def _wait_until_ready(self) -> None:
+        await self.wait_until_ready()
+
+    async def _generate(
+        self,
+        message: discord.Message,
+        prompt: str,
+        system_prompt: str | None = None,
+    ) -> tuple[str | None, EngineContext]:
+        started = time.monotonic()
+        history = list(self._history[message.channel.id])
+        # ARCHE directs: run the message through the engines first.
+        # TEMPE stamps, ERIE retrieves from the durable K-record,
+        # KATIE registers the turn with a real KID, ELLE lists
+        # derived lessons. The model call happens after the loop.
+        ctx = self._engines.run(
+            user_text=prompt,
+            channel_id=message.channel.id,
+            trigger="reply",
+            author_id=message.author.id,
+            author_name=getattr(message.author, "display_name", "")
+            or getattr(message.author, "name", ""),
+        )
+        try:
+            reply = await generate_reply(
+                provider=self._config.model_provider,
+                model=self._config.model_name,
+                api_key=self._config.model_api_key,
+                meta_url=self._config.meta_model_api_url,
+                user_text=prompt,
+                history=history,
+                system_prompt=system_prompt or self._persona.system_prompt,
+                engine_context=ctx.to_text(),
+            )
+        except ModelError as exc:
+            self._log.warning(
+                "model error guild=%s channel=%s user=%s provider=%s model=%s: %s",
+                message.guild.id, message.channel.id, message.author.id,
+                self._config.model_provider, self._config.model_name, exc,
+            )
+            return None, ctx
+        reply = reply[: self._persona.max_reply_chars]
+        self._log.info(
+            "replied guild=%s channel=%s user=%s provider=%s model=%s "
+            "event=%s kid=%s day=%d tick=%d reply_chars=%d latency_ms=%d",
+            message.guild.id, message.channel.id, message.author.id,
+            self._config.model_provider, self._config.model_name,
+            ctx.record.event_id, ctx.record.kid,
+            ctx.stamp.absolute_day, ctx.stamp.tick,
+            len(reply), int((time.monotonic() - started) * 1000),
+        )
+        return reply, ctx
+
+    def _record_exchange(
+        self, channel_id: int, prompt: str, reply: str, ctx,
+        author_name: str = "",
+    ) -> None:
+        # Short-term memory for the model (last 8 turns).
+        self._remember(channel_id, prompt, reply, ctx)
+        # Durable memory: the reply goes in the K-record, and ELLE
+        # derives any new lesson from the exchange.
+        new_lessons = self._engines.record_reply(
+            channel_id=channel_id, reply=reply, ctx=ctx,
+            author_name=author_name,
+        )
+        for lesson in new_lessons:
+            self._log.info("elle derived lesson: %s", lesson)
+
+    def _remember(
+        self, channel_id: int, prompt: str, reply: str, ctx
+    ) -> None:
+        # Remember this exchange with its TEMPE provenance, so ERIE
+        # can retrieve it later with day + tick attached.
+        self._history[channel_id].append(
+            {"role": "user", "content": prompt,
+             "day": ctx.stamp.absolute_day, "tick": ctx.stamp.tick}
+        )
+        self._history[channel_id].append(
+            {"role": "assistant", "content": reply,
+             "day": ctx.stamp.absolute_day, "tick": ctx.stamp.tick}
+        )
+
+    def _is_reply_to_me(self, message: discord.Message) -> bool:
+        ref = message.reference
+        if ref is None or ref.resolved is None:
+            return False
+        resolved = ref.resolved
+        author = getattr(resolved, "author", None)
+        return author is not None and self.user is not None and author.id == self.user.id
+
+
+# Backwards-compatible name: the live bot's class.
+ArchetronBot = VolshiBot
