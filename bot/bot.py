@@ -11,12 +11,23 @@ Behaviour (Darren's rules, 2026-11-05):
 - Reply when mentioned, when replied to, or on !<persona> / !help.
 - Other bots are NOT ignored: a bot that mentions it or replies
   to it gets an answer, same as a person. Bot-authored !commands
-  are ignored, so two bots cannot command-loop each other; the
-  1-reply-per-5-seconds rate limit also caps bot-to-bot talk.
+  are ignored, so two bots cannot command-loop each other.
+- Free-up rule (2026-11-05, Darren: "free them up — they only
+  talk 3-4 passes then shut up"): bot-to-bot replies bypass the
+  5-second per-user rate limit, which was silently eating fast
+  bot replies and killing the chain with no trace. Instead a
+  bot-to-bot chain is capped at 20 consecutive replies per
+  channel; a human message resets the chain. Humans still get
+  max 1 reply per 5 seconds (see ratelimit.py).
+- Every dropped reply is logged, never silent: a rate-limit
+  drop, a chain-cap drop, a model-error drop, an ambient
+  candidate dropped by cooldown, and a message that names the
+  bot in plain text ("@ARCHETRON") without a real mention
+  object all leave a warning line, so a stall can be diagnosed
+  from the console instead of looking like the bot is deaf.
 - Never answer itself. Guild messages only: DMs are ignored in v1.
 - No moderation, no voice, no @everyone, no unsolicited DMs.
 - Messages over 1000 chars get a short deflection.
-- Max 1 reply per user per 5 seconds (see ratelimit.py).
 
 Ambient mode: VOLSHi only, #volvabard and #general. Someone who
 speaks does not get silence (Darren, 2026-11-05): a first message
@@ -67,6 +78,11 @@ from .ratelimit import RateLimiter
 
 MAX_MESSAGE_CHARS = 1000
 HISTORY_TURNS = 8
+# Free-up rule (2026-11-05): consecutive bot-to-bot replies per
+# channel before a human must speak. 20 is a conversation, not a
+# loop — it lets two personas actually talk, while a runaway
+# pair still stops instead of burning model credit forever.
+BOT_CHAIN_LIMIT = 20
 AMBIENT_COOLDOWN_S = 30 * 60
 GREET_AFTER_SILENCE_S = 6 * 3600
 STARTER_AFTER_SILENCE_S = 4 * 3600
@@ -115,6 +131,12 @@ def ambient_allowed(
     if last_ambient is not None and now - last_ambient < AMBIENT_COOLDOWN_S:
         return False
     return True
+
+
+def bot_chain_allowed(chain: int, limit: int = BOT_CHAIN_LIMIT) -> bool:
+    """Free-up rule: bot-to-bot talk may continue while the chain
+    is under the cap. A human message resets the chain to 0."""
+    return chain < limit
 
 
 # -- speaker attribution (2026-11-05 bot-to-bot fix) -----------------
@@ -321,6 +343,9 @@ class VolshiBot(discord.Client):
         self._last_starter: dict[int, float] = {}
         self._last_message: dict[int, float] = {}
         self._last_author_is_me: dict[int, bool] = {}
+        # Free-up rule: consecutive bot-to-bot replies per channel.
+        # A human message resets the chain to 0.
+        self._bot_chain: dict[int, int] = {}
         self._ambient_channel_ids: set[int] = set()
         self._started_at = time.monotonic()
         self._exited = False
@@ -526,6 +551,9 @@ class VolshiBot(discord.Client):
             return
         if message.guild is None:
             return
+        # A human speaking breaks any bot-to-bot chain in this channel.
+        if not getattr(message.author, "bot", False):
+            self._bot_chain[message.channel.id] = 0
         text = message.content.strip()
         if not text:
             return
@@ -545,6 +573,19 @@ class VolshiBot(discord.Client):
             if not recorded:
                 self._note_seen(message, text)
             return
+        # No trigger — but someone may have typed "@Name" without
+        # Discord resolving it into a mention object. That used to
+        # vanish silently into ambient (which rejects it without a
+        # trace in most channels). Log it so a missed tag is visible.
+        if re.search(
+            r"(?<!\w)@" + re.escape(self._persona.name) + r"(?!\w)",
+            text, flags=re.IGNORECASE,
+        ):
+            self._log.warning(
+                "mention text seen but no mention object guild=%s "
+                "channel=%s user=%s — not replying",
+                message.guild.id, message.channel.id, message.author.id,
+            )
         recorded = await self._ambient(message, text)
         if not recorded:
             self._note_seen(message, text)
@@ -626,18 +667,48 @@ class VolshiBot(discord.Client):
         if len(prompt) > MAX_MESSAGE_CHARS:
             await message.channel.send(self._persona.deflect_long_message)
             return False
-        if not self._limiter.allow(message.author.id):
+        author_is_bot = getattr(message.author, "bot", False)
+        channel_id = message.channel.id
+        if author_is_bot:
+            # Free-up rule: bot-to-bot replies bypass the 5-second
+            # per-user limiter — that limiter was silently eating
+            # fast bot replies and killing the chain after 3-4
+            # passes. The chain cap is the guard instead.
+            chain = self._bot_chain.get(channel_id, 0)
+            if not bot_chain_allowed(chain):
+                self._log.warning(
+                    "reply dropped: bot chain cap reached guild=%s "
+                    "channel=%s user=%s chain=%s limit=%s — "
+                    "waiting for a human",
+                    message.guild.id, channel_id, message.author.id,
+                    chain, BOT_CHAIN_LIMIT,
+                )
+                return False
+        elif not self._limiter.allow(message.author.id):
+            self._log.warning(
+                "reply dropped: rate limit guild=%s channel=%s "
+                "user=%s (1 reply per 5s)",
+                message.guild.id, channel_id, message.author.id,
+            )
             return False
         reply, ctx = await self._generate(
             message, prompt, speaker=speaker, addressees=addressees
         )
         if reply is None:
+            self._log.warning(
+                "reply dropped: model error guild=%s channel=%s user=%s",
+                message.guild.id, channel_id, message.author.id,
+            )
             return False
         sent = await self._send(
             message.channel, reply, self._members_for(message)
         )
         if not sent:
             return False
+        if author_is_bot:
+            self._bot_chain[channel_id] = (
+                self._bot_chain.get(channel_id, 0) + 1
+            )
         self._record_exchange(
             message.channel.id, prompt, reply, ctx,
             author_name=self._persona.name, speaker=speaker,
@@ -662,6 +733,12 @@ class VolshiBot(discord.Client):
         if not ambient_candidate(text, last_seen, now):
             return False
         if not ambient_allowed(self._last_ambient.get(channel.id), False, now):
+            # A real question to the room that got dropped by the
+            # 30-minute cooldown — log it, or the stall is invisible.
+            self._log.warning(
+                "ambient reply dropped: cooldown guild=%s channel=%s user=%s",
+                message.guild.id, channel.id, message.author.id,
+            )
             return False
         if len(text) > MAX_MESSAGE_CHARS:
             return False
@@ -679,6 +756,10 @@ class VolshiBot(discord.Client):
             system_prompt=self._persona.ambient_reply_prompt,
         )
         if reply is None:
+            self._log.warning(
+                "ambient reply dropped: model error guild=%s channel=%s user=%s",
+                message.guild.id, channel.id, message.author.id,
+            )
             return False
         sent = await self._send(channel, reply, self._members_for(message))
         if not sent:
