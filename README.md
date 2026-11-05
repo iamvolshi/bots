@@ -1,4 +1,4 @@
-# VOLSHi bots — ARCHETRON and Elara, one codebase, one engine layer
+# VOLSHi bots — ARCHETRON, Elara, and Caveman, one codebase, one engine layer
 
 The live bots ran on sockets and in-memory hacks: Elara had no
 engine loop at all, ARCHETRON's KATIE had `kid=None`, ERIE read
@@ -9,8 +9,9 @@ durable memory, runnable on his Windows box the same way
 
 **Choice recorded:** one bot entrypoint, `CARTRIDGE` env picks the
 persona. `cartridges/archetron.json` runs ARCHETRON,
-`cartridges/elara.json` runs Elara, a CHIMERA 0.6.0 cartridge runs
-too. Two bots, one engine layer — not two copies of the code.
+`cartridges/elara.json` runs Elara, `cartridges/caveman.json`
+runs Caveman, a CHIMERA 0.6.0 cartridge runs too. Three bots,
+one engine layer — not three copies of the code.
 
 ## Run it (Windows, Darren's box)
 
@@ -23,6 +24,7 @@ D:\Discord\bots
 3. Copy `.env.example` to `.env` and fill it in (token + Meta key —
    never paste them anywhere else). Pick the persona:
    `CARTRIDGE=cartridges/archetron.json` or `CARTRIDGE=cartridges/elara.json`
+   or `CARTRIDGE=cartridges/caveman.json`
 4. `pip install -r requirements.txt` (first time only)
 5. `python -m bot`
 
@@ -54,6 +56,7 @@ bot/
 cartridges/
   archetron.json   ARCHETRON (flat Discord JSON)
   elara.json       Elara (flat Discord JSON, voice copied verbatim)
+  caveman.json     Caveman (flat Discord JSON, Mansplainer two-step)
   chimera-example.json  Brunel, CHIMERA 0.6.0 — proves the loader
 data/<persona>/    (created at runtime, gitignored — the bot's memory)
   k-record.jsonl   the K-record: turns + session records, hash-chained
@@ -61,6 +64,31 @@ data/<persona>/    (created at runtime, gitignored — the bot's memory)
   tempe-state.json the TEMPE tick (continues across restarts)
   elle-lessons.jsonl  derived lessons, labelled derived
 ```
+
+## Caveman — the Mansplainer two-step
+
+Caveman is a full bot, not just a register entry. His cartridge
+(`cartridges/caveman.json`, carried over from the paused local
+copy in `archetron-discord-bot/cartridges/caveman.json`) sets
+`register_render: "MIT_TO_CAVEMAN"` and `register_temperature: 0.35`.
+
+Every Caveman reply is two model calls (`bot/bot.py::_call_model`,
+prompts in `bot/register.py`, verbatim from
+`trifecta/service/mansplainer.py`):
+1. The plain host answer, composed in simple clear English under
+   `plain_system_prompt` — never in caveman voice, so the facts
+   are stated exactly first.
+2. The render through MIT_TO_CAVEMAN at temperature 0.35, which
+   changes voice only — its constraint 2 is "Never drop the
+   essential truth or consequence of the message."
+
+A `PASS` is never rendered (it would break the ambient gate).
+If the render fails, the plain answer is sent instead of silence.
+ARCHETRON and Elara have no `register_render`, so they still take
+the single call exactly as before. Caveman has no Discord app yet
+— no app id exists to put in `bot/known_persons.py`, so the other
+bots will not know him by id until Darren creates the app and the
+id is added from the live log. Tests: `tests/test_caveman.py`.
 
 ## How the loop runs
 
