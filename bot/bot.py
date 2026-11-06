@@ -29,6 +29,13 @@ Behaviour (Darren's rules, 2026-11-05):
   is a pause, never a drop, so it does not break the free-up
   rule: bot-to-bot chains still run to the 5-reply cap, just
   no faster than one reply per 15s.
+- Stop words (Darren, 2026-11-05 evening: "shut up", "or Hush"):
+  a human saying "shut up" or "hush" in a channel shushes the
+  bot in that channel — no reply to that message, no bot-to-bot
+  reply, no ambient reply, no room starter — until a human
+  speaks again. "stop" on its own does not do this: it resets
+  the chain and the bots keep going, which is what happened
+  live at 20:28 ET.
 - Every dropped reply is logged, never silent: a rate-limit
   drop, a chain-cap drop, a model-error drop, and an ambient
   candidate dropped by cooldown all leave a warning line, so a
@@ -163,6 +170,17 @@ def ambient_allowed(
     if last_ambient is not None and now - last_ambient < AMBIENT_COOLDOWN_S:
         return False
     return True
+
+
+# Stop words (Darren, 2026-11-05 evening): "shut up" or "hush".
+# Word-boundary match, case-insensitive, so "SHUT UP!", "please
+# shut up" and "Hush." all count, while "shutup" and "stop" do not.
+STOP_WORD_RE = re.compile(r"\b(?:shut\s+up|hush)\b", re.IGNORECASE)
+
+
+def is_stop_word(text: str) -> bool:
+    """True if a human message tells the bot to shut up."""
+    return STOP_WORD_RE.search(text) is not None
 
 
 def bot_chain_allowed(chain: int, limit: int = BOT_CHAIN_LIMIT) -> bool:
@@ -410,6 +428,10 @@ class VolshiBot(discord.Client):
         # Free-up rule: consecutive bot-to-bot replies per channel.
         # A human message resets the chain to 0.
         self._bot_chain: dict[int, int] = {}
+        # Stop words: channel ids this bot is shushed in, until a
+        # human speaks again. Per-process, per-channel — each bot
+        # hears "shut up" / "hush" for itself.
+        self._shushed: set[int] = set()
         self._ambient_channel_ids: set[int] = set()
         self._started_at = time.monotonic()
         self._exited = False
@@ -637,12 +659,34 @@ class VolshiBot(discord.Client):
             return
         # Reply-delay clock starts here, when the trigger arrives.
         received = time.monotonic()
-        # A human speaking breaks any bot-to-bot chain in this channel.
-        if not getattr(message.author, "bot", False):
-            self._bot_chain[message.channel.id] = 0
         text = message.content.strip()
         if not text:
             return
+        # Stop words (Darren, 2026-11-05): a human saying "shut up"
+        # or "hush" shushes this bot in this channel — no reply to
+        # that message, and the bot-to-bot chain stops here. Only a
+        # human can shush it; a bot saying it does nothing. Any
+        # human speaking again afterwards lifts the shush.
+        if not getattr(message.author, "bot", False):
+            if is_stop_word(text):
+                self._shushed.add(message.channel.id)
+                self._bot_chain[message.channel.id] = BOT_CHAIN_LIMIT
+                self._log.warning(
+                    "shushed by human guild=%s channel=%s user=%s",
+                    message.guild.id, message.channel.id,
+                    message.author.id,
+                )
+                self._note_seen(message, text)
+                return
+            if message.channel.id in self._shushed:
+                self._shushed.discard(message.channel.id)
+                self._log.info(
+                    "unshushed by human guild=%s channel=%s user=%s",
+                    message.guild.id, message.channel.id,
+                    message.author.id,
+                )
+            # A human speaking breaks any bot-to-bot chain in this channel.
+            self._bot_chain[message.channel.id] = 0
         # Robust mention detection (2026-11-05, 18:44 ET hang):
         # Darren's "@Elara @ARCHETRON @Caveman Would you all like
         # to talk to each other?" arrived with no mention objects
@@ -784,6 +828,12 @@ class VolshiBot(discord.Client):
             return False
         author_is_bot = getattr(message.author, "bot", False)
         channel_id = message.channel.id
+        if author_is_bot and channel_id in self._shushed:
+            self._log.warning(
+                "reply dropped: shushed guild=%s channel=%s user=%s",
+                message.guild.id, channel_id, message.author.id,
+            )
+            return False
         if author_is_bot:
             # Free-up rule: bot-to-bot replies bypass the 5-second
             # per-user limiter — that limiter was silently eating
@@ -841,6 +891,13 @@ class VolshiBot(discord.Client):
         if name is None or name.lower() not in self._config.ambient_channels:
             return False
         if message.author.bot:
+            return False
+        if channel.id in self._shushed:
+            self._log.warning(
+                "ambient reply dropped: shushed guild=%s channel=%s "
+                "user=%s",
+                message.guild.id, channel.id, message.author.id,
+            )
             return False
         self._ambient_channel_ids.add(channel.id)
         now = time.monotonic()
@@ -912,6 +969,8 @@ class VolshiBot(discord.Client):
     async def _starter_loop(self) -> None:
         now = time.monotonic()
         for channel_id in list(self._ambient_channel_ids):
+            if channel_id in self._shushed:
+                continue
             last_msg = self._last_message.get(channel_id)
             if last_msg is None or now - last_msg < STARTER_AFTER_SILENCE_S:
                 continue
