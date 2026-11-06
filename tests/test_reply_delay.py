@@ -1,13 +1,14 @@
 """Reply-delay tests (Darren, 2026-11-05: "i need them to wait at
-least 5 seconds before they reply").
+least 5 seconds before they reply"; that evening: "crank it to
+15 seconds").
 
-Every reply waits at least 5 seconds from its triggering message
+Every reply waits at least 15 seconds from its triggering message
 before it is sent. The delay is enforced in one place — _send —
 so it covers mentions, replies, commands, ambient replies, join
-greetings and room starters. The model call usually already took
-longer than 5 seconds, so the wait is only the remainder; the
+greetings and room starters. The model call may already have
+taken part of that time, so the wait is only the remainder; the
 delay is a pause, never a drop, so the bot-to-bot free-up rule
-(chain cap 20, human resets it) still works. No token, no
+(chain cap 5 per bot, human resets it) still works. No token, no
 network, no Discord connection, no real sleeping: asyncio.sleep
 is stubbed out wherever a test would otherwise wait.
 """
@@ -103,8 +104,8 @@ def _record_delay(bot):
     return calls
 
 
-def test_reply_delay_is_five_seconds():
-    assert REPLY_DELAY_S == 5.0
+def test_reply_delay_is_fifteen_seconds():
+    assert REPLY_DELAY_S == 15.0
 
 
 @pytest.mark.asyncio
@@ -118,7 +119,7 @@ async def test_send_waits_full_delay_without_trigger(tmp_path, monkeypatch):
     monkeypatch.setattr("bot.bot.asyncio.sleep", fake_sleep)
     channel = _Channel()
     assert await bot._send(channel, "hello", []) is True
-    assert sleeps == [5.0]
+    assert sleeps == [15.0]
     assert channel.sent == ["hello"]
 
 
@@ -133,9 +134,9 @@ async def test_send_waits_only_remainder_when_model_was_slow(
         sleeps.append(delay)
 
     monkeypatch.setattr("bot.bot.asyncio.sleep", fake_sleep)
-    # Trigger arrived 6 seconds ago: the 5 seconds are already spent.
+    # Trigger arrived 16 seconds ago: the 15 seconds are already spent.
     assert await bot._send(
-        _Channel(), "hello", [], since=time.monotonic() - 6.0
+        _Channel(), "hello", [], since=time.monotonic() - 16.0
     ) is True
     assert sleeps == []
 
@@ -151,12 +152,12 @@ async def test_send_waits_remainder_when_model_was_fast(
         sleeps.append(delay)
 
     monkeypatch.setattr("bot.bot.asyncio.sleep", fake_sleep)
-    # Trigger arrived 2 seconds ago: 3 seconds remain.
+    # Trigger arrived 2 seconds ago: 13 seconds remain.
     assert await bot._send(
         _Channel(), "hello", [], since=time.monotonic() - 2.0
     ) is True
     assert len(sleeps) == 1
-    assert 2.5 < sleeps[0] <= 3.0
+    assert 12.5 < sleeps[0] <= 13.0
 
 
 @pytest.mark.asyncio
@@ -178,7 +179,7 @@ async def test_reply_to_passes_trigger_time_to_send(tmp_path):
     assert await bot._reply_to(msg, "@ARCHETRON hi", False, True, received) is True
     assert len(sent) == 1
     assert sent[0].get("since") == received
-    assert time.monotonic() - sent[0]["since"] < 5.0
+    assert time.monotonic() - sent[0]["since"] < 15.0
 
 
 @pytest.mark.asyncio
@@ -202,7 +203,7 @@ async def test_ambient_passes_trigger_time_to_send(tmp_path):
     assert await bot._ambient(msg, msg.content, received) is True
     assert len(sent) == 1
     assert sent[0].get("since") == received
-    assert time.monotonic() - sent[0]["since"] < 5.0
+    assert time.monotonic() - sent[0]["since"] < 15.0
 
 
 @pytest.mark.asyncio
@@ -253,7 +254,7 @@ async def test_join_greet_waits_full_delay(tmp_path):
     member = SimpleNamespace(bot=False, display_name="Newbie", guild=guild)
     await bot.on_member_join(member)
     assert len(sent) == 1
-    # No trigger message: the full 5 seconds apply.
+    # No trigger message: the full 15 seconds apply.
     assert sent[0].get("since") is None
 
 
@@ -278,13 +279,13 @@ async def test_starter_waits_full_delay(tmp_path):
     bot._send = fake_send
     await bot._starter_loop.coro(bot)
     assert len(sent) == 1
-    # No trigger message: the full 5 seconds apply.
+    # No trigger message: the full 15 seconds apply.
     assert sent[0].get("since") is None
 
 
 @pytest.mark.asyncio
 async def test_bot_chain_cap_still_blocks_21st_reply(tmp_path):
-    # The delay is a pause, not a drop: the 20-reply cap still
+    # The delay is a pause, not a drop: the 5-reply cap still
     # stops a runaway bot-to-bot chain.
     from bot.bot import BOT_CHAIN_LIMIT
 

@@ -4,10 +4,10 @@ talk 3-4 passes then shut up").
 The stall was silent by design: the 5-second per-user limiter ate
 fast bot-to-bot replies with no log, and ambient/model drops left
 no trace either. The fix: bot-to-bot replies bypass the 5-second
-limiter and are capped instead by 20 consecutive replies per
-channel (a human message resets the chain), and every dropped
-reply logs a warning line. No token, no network, no Discord
-connection.
+limiter and are capped instead by 5 replies per bot per channel
+(Darren, 2026-11-05: "20 too many") (a human message resets the
+chain), and every dropped reply logs a warning line. No token, no
+network, no Discord connection.
 """
 import logging
 import sys
@@ -86,12 +86,12 @@ def _stub_model(bot):
     bot._send = fake_send
 
 
-def test_bot_chain_allowed_caps_at_20():
-    assert BOT_CHAIN_LIMIT == 20
+def test_bot_chain_allowed_caps_at_5():
+    assert BOT_CHAIN_LIMIT == 5
     assert bot_chain_allowed(0) is True
-    assert bot_chain_allowed(19) is True
-    assert bot_chain_allowed(20) is False
-    assert bot_chain_allowed(21) is False
+    assert bot_chain_allowed(4) is True
+    assert bot_chain_allowed(5) is False
+    assert bot_chain_allowed(6) is False
 
 
 @pytest.mark.asyncio
@@ -118,7 +118,7 @@ async def test_human_still_limited_and_drop_is_logged(tmp_path, caplog):
 
 
 @pytest.mark.asyncio
-async def test_chain_cap_blocks_21st_bot_reply(tmp_path, caplog):
+async def test_chain_cap_blocks_6th_bot_reply(tmp_path, caplog):
     bot = _make_bot(tmp_path)
     _stub_model(bot)
     channel = _channel()

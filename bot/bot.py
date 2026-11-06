@@ -16,17 +16,19 @@ Behaviour (Darren's rules, 2026-11-05):
   talk 3-4 passes then shut up"): bot-to-bot replies bypass the
   5-second per-user rate limit, which was silently eating fast
   bot replies and killing the chain with no trace. Instead a
-  bot-to-bot chain is capped at 20 consecutive replies per
-  channel; a human message resets the chain. Humans still get
-  max 1 reply per 5 seconds (see ratelimit.py).
+  bot-to-bot chain is capped at 5 replies per bot per
+  channel (Darren, 2026-11-05: "make it 5 auto messages a
+  piece", "20 too many"); a human message resets the chain.
+  Humans still get max 1 reply per 5 seconds (see ratelimit.py).
 - Reply delay (Darren, 2026-11-05: "i need them to wait at
-  least 5 seconds before they reply"): every reply waits at
-  least 5 seconds from the triggering message before it is
-  sent, in _send (see REPLY_DELAY_S). The model call usually
-  already took longer than 5 seconds, so the wait is only the
-  remainder — the delay is a pause, never a drop, so it does
-  not break the free-up rule: bot-to-bot chains still run to
-  the 20-reply cap, just no faster than one reply per 5s.
+  least 5 seconds before they reply"; that evening: "crank it
+  to 15 seconds"): every reply waits at least 15 seconds from
+  the triggering message before it is sent, in _send (see
+  REPLY_DELAY_S). The model call may already have taken part
+  of that time, so the wait is only the remainder — the delay
+  is a pause, never a drop, so it does not break the free-up
+  rule: bot-to-bot chains still run to the 5-reply cap, just
+  no faster than one reply per 15s.
 - Every dropped reply is logged, never silent: a rate-limit
   drop, a chain-cap drop, a model-error drop, and an ambient
   candidate dropped by cooldown all leave a warning line, so a
@@ -100,16 +102,19 @@ from .ratelimit import RateLimiter
 
 MAX_MESSAGE_CHARS = 1000
 HISTORY_TURNS = 8
-# Free-up rule (2026-11-05): consecutive bot-to-bot replies per
-# channel before a human must speak. 20 is a conversation, not a
-# loop — it lets two personas actually talk, while a runaway
-# pair still stops instead of burning model credit forever.
-BOT_CHAIN_LIMIT = 20
-# Reply delay (Darren, 2026-11-05): minimum seconds between the
+# Free-up rule (2026-11-05): bot-to-bot replies per bot per
+# channel before a human must speak. 5 a piece (Darren,
+# 2026-11-05: "20 too many") — a short exchange, not a loop,
+# so a runaway pair stops instead of burning model credit
+# forever. Each bot counts its own replies; a human message
+# resets the count.
+BOT_CHAIN_LIMIT = 5
+# Reply delay (Darren, 2026-11-05 evening: "crank it to 15
+# seconds", up from 5): minimum seconds between the
 # triggering message and the bot's reply being sent. One place
 # only — _send enforces it for every reply type (mentions,
 # replies, commands, ambient, join greets, starters).
-REPLY_DELAY_S = 5.0
+REPLY_DELAY_S = 15.0
 AMBIENT_COOLDOWN_S = 30 * 60
 GREET_AFTER_SILENCE_S = 6 * 3600
 STARTER_AFTER_SILENCE_S = 4 * 3600
@@ -554,13 +559,13 @@ class VolshiBot(discord.Client):
         """Wait until at least REPLY_DELAY_S have passed since `since`.
 
         Single shared helper for the reply delay (Darren,
-        2026-11-05): every reply waits at least 5 seconds from
+        2026-11-05): every reply waits at least 15 seconds from
         its triggering message before it is sent. `since` is
         time.monotonic() when the trigger arrived — the model
-        call usually already took longer than 5 seconds, so the
+        call may already have taken part of that time, so the
         sleep is only the remainder. since=None means the
         decision was just made (a join greeting, a room starter):
-        sleep the full 5 seconds.
+        sleep the full 15 seconds.
         """
         if since is None:
             await asyncio.sleep(REPLY_DELAY_S)
@@ -584,8 +589,8 @@ class VolshiBot(discord.Client):
         in the text is stripped here, whatever path produced it,
         before the mention resolver runs.
         The reply delay is enforced here, so every path that
-        sends through _send waits at least 5 seconds from its
-        trigger (or the full 5 seconds, when there was no
+        sends through _send waits at least 15 seconds from its
+        trigger (or the full 15 seconds, when there was no
         trigger message). Returns False (and logs a traceback)
         if the send fails — a failed send must never take the
         bot down with it."""
