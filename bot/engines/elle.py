@@ -41,6 +41,8 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..known_persons import BOT_NAMES, KNOWN_MEMBERS, KNOWN_PERSONS
+
 # Words too common to count as a recurring topic.
 _STOPWORDS = frozenset({
     "that", "this", "with", "about", "there", "here", "when", "what",
@@ -59,6 +61,39 @@ _CORRECTION = re.compile(
     re.IGNORECASE,
 )
 _WORD = re.compile(r"[a-z0-9]+")
+
+
+# Words that are never a recurring topic: a Discord id tokenized
+# as a word, and a known person's name or handle — names recur in
+# nearly every attributed turn, so they would always "come up
+# often" without ever being a topic.
+_NOISE_WORDS = frozenset(
+    {str(person_id) for person_id in KNOWN_PERSONS}
+    | {name.lower() for name, _who in KNOWN_PERSONS.values()}
+    | set(KNOWN_MEMBERS)
+)
+
+
+def _is_bot_turn(turn: dict) -> bool:
+    """True when this turn was authored by one of the bots.
+
+    The author id is the reliable signal (the pool carries it
+    since 2026-11-05); the author name is the fallback for turns
+    recorded before that, or without an id.
+    """
+    author_id = turn.get("author_id")
+    if author_id is not None and author_id in KNOWN_PERSONS:
+        return KNOWN_PERSONS[author_id][0].lower() in BOT_NAMES
+    name = str(turn.get("author_name", "") or "").strip().lower()
+    return name in BOT_NAMES
+
+
+def _is_noise_word(word: str) -> bool:
+    """True for a token that can never be a topic: all digits
+    (a Discord id, or any number), or a known person's name/id."""
+    if word.isdigit():
+        return True
+    return word in _NOISE_WORDS
 
 
 @dataclass(frozen=True)
@@ -100,10 +135,26 @@ class ElleEngine:
         derived, with its provenance. Nothing already derived is
         derived again.
         """
+        # Lessons are about PEOPLE, not about the bots talking to
+        # each other. Live 2026-11-05, 18:42 ET: ELLE derived
+        # "'1568040268630855745' comes up often" and "'archetron'
+        # comes up often" on all three bots. Two causes, both
+        # fixed here. (1) Bot-authored messages are recorded as
+        # role="user" turns (_note_seen in bot/bot.py — a seen
+        # message is a turn, whoever spoke it), so the bots'
+        # own words counted as user turns. Only human-authored
+        # turns count now. (2) The repetition counter tokenized
+        # raw "<@id>" markup left in turns for ids the registry
+        # did not know (Caveman's, before he was registered), so
+        # a 19-digit Discord id tokenized as a "word" — and
+        # speaker names recur in nearly every attributed turn.
+        # All-digit tokens and known person names/ids are never
+        # topics.
         user_turns = [
             t for t in history
             if str(t.get("role", "")) == "user"
             and str(t.get("content", "")).strip()
+            and not _is_bot_turn(t)
         ]
         candidates: list[tuple[str, str]] = []  # (text, rule)
         for turn in user_turns:
@@ -125,6 +176,7 @@ class ElleEngine:
             words = {
                 w for w in _WORD.findall(str(turn["content"]).lower())
                 if len(w) > 3 and w not in _STOPWORDS
+                and not _is_noise_word(w)
             }
             counts.update(words)
         for word, count in counts.items():

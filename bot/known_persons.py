@@ -30,22 +30,28 @@ KNOWN_PERSONS: dict[int, tuple[str, str]] = {
         "Darren",
         "Darren Hall, Nirmata — the maker, the one who built this machine",
     ),
+    # Caveman's id, verified from his own ready log, 2026-11-05
+    # 18:41:50 ET: "ready as Caveman#3228 id=1568039261800898640".
+    # Never guessed — that log line is the source.
+    1568039261800898640: (
+        "Caveman",
+        "a fellow persona, the caveman — short bursts, simple "
+        "words, fire small, stays close",
+    ),
 }
 
 # Name -> id, for the mention resolver (see bot/mentions.py).
 KNOWN_MEMBERS: dict[str, int] = {
     "archetron": 1567893170962833508,
     "elara": 1567844654722846760,
+    "caveman": 1568039261800898640,
     "hackass": 1500742985783050280,
     "darren": 1500742985783050280,
 }
 
 
-# Fellow personas, by name. Caveman has no verified app id in
-# this repo yet — his app was created live 2026-11-05 and the id
-# lives only in his own ready log — so he is listed by name here,
-# never given an invented id. Used where a name, not an id, is
-# what the code has (speaker attribution, reply addressing).
+# Fellow personas, by name. Used where a name, not an id, is what
+# the code has (speaker attribution, reply addressing).
 BOT_NAMES = frozenset({"elara", "archetron", "caveman"})
 
 

@@ -141,14 +141,26 @@ async def test_human_message_resets_chain(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_unresolved_mention_text_is_logged(tmp_path, caplog):
+async def test_unresolved_mention_text_triggers_a_reply(tmp_path, caplog):
     bot = _make_bot(tmp_path)
+    _stub_model(bot)
+    sent: list[str] = []
+
+    async def rec_send(channel, text, members, **kwargs):
+        sent.append(text)
+        return True
+
+    bot._send = rec_send
     channel = _channel(channel_id=333, name="neeraj-tempe")
     # "@ARCHETRON" as plain text, but no mention object attached:
-    # the old code vanished this silently into ambient.
+    # before the 2026-11-05, 18:44 ET hang fix this vanished
+    # silently into ambient; now the literal "@Name" text is
+    # itself a trigger, so the bot answers.
     msg = _message(
         _author(NEERAJ_ID, False, "Neeraj"), "@ARCHETRON are you there?",
         channel, mentions=[],
     )
+    caplog.set_level(logging.INFO)
     await bot._on_message(msg)
-    assert "mention text seen but no mention object" in caplog.text
+    assert sent == ["@Elara hello back"]
+    assert "mention text triggered reply" in caplog.text

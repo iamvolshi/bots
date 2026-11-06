@@ -290,6 +290,7 @@ class EngineLoop:
                 "role": t.role,
                 "content": t.content,
                 "author_name": t.author_name,
+                "author_id": t.author_id,
                 "day": t.day,
                 "tick": t.tick,
             }

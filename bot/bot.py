@@ -28,11 +28,18 @@ Behaviour (Darren's rules, 2026-11-05):
   not break the free-up rule: bot-to-bot chains still run to
   the 20-reply cap, just no faster than one reply per 5s.
 - Every dropped reply is logged, never silent: a rate-limit
-  drop, a chain-cap drop, a model-error drop, an ambient
-  candidate dropped by cooldown, and a message that names the
-  bot in plain text ("@ARCHETRON") without a real mention
-  object all leave a warning line, so a stall can be diagnosed
-  from the console instead of looking like the bot is deaf.
+  drop, a chain-cap drop, a model-error drop, and an ambient
+  candidate dropped by cooldown all leave a warning line, so a
+  stall can be diagnosed from the console instead of looking
+  like the bot is deaf. A message that names the bot in plain
+  text ("@ARCHETRON") without a real mention object is a
+  TRIGGER, not a drop (2026-11-05, 18:44 ET hang): the mention
+  objects can go missing while the text is right there, and
+  the bot must answer anyway.
+- A real question to the room is never eaten by the ambient
+  cooldown (2026-11-05, 18:44 ET hang): if it ends with "?",
+  it gets an answer even inside the 30 minutes. The cooldown
+  still caps unsolicited ambient chatter.
 - Never answer itself. Guild messages only: DMs are ignored in v1.
 - No moderation, no voice, no @everyone, no unsolicited DMs.
 - Messages over 1000 chars get a short deflection.
@@ -181,17 +188,36 @@ def speaker_for(author_id: int | None, display_name: str = "") -> str:
 
 
 def addressee_names(message, self_id: int | None) -> list[str]:
-    """Names this message was addressed to, besides the bot itself."""
+    """Names this message was addressed to, besides the bot itself.
+
+    Mentions come from message.mentions AND message.raw_mentions:
+    a payload can carry the "<@id>" markup in the content with an
+    empty mentions array (live 2026-11-05, 18:44 ET — the gateway
+    disconnect/resume just before it), and the addressees must
+    still be known, or reply_addressee has nobody to answer but
+    the speaker.
+    """
     names: list[str] = []
+    seen_ids: set[int] = set()
     for member in getattr(message, "mentions", []) or []:
         member_id = getattr(member, "id", None)
-        if member_id is not None and member_id == self_id:
+        if member_id is None:
+            continue
+        seen_ids.add(member_id)
+        if member_id == self_id:
             continue
         name = speaker_for(
             member_id,
             getattr(member, "display_name", "")
             or getattr(member, "name", ""),
         )
+        if name and name not in names:
+            names.append(name)
+    for member_id in getattr(message, "raw_mentions", []) or []:
+        if member_id in seen_ids or member_id == self_id:
+            continue
+        seen_ids.add(member_id)
+        name = speaker_for(member_id)
         if name and name not in names:
             names.append(name)
     return names
@@ -612,7 +638,35 @@ class VolshiBot(discord.Client):
         text = message.content.strip()
         if not text:
             return
+        # Robust mention detection (2026-11-05, 18:44 ET hang):
+        # Darren's "@Elara @ARCHETRON @Caveman Would you all like
+        # to talk to each other?" arrived with no mention objects
+        # — `self.user in message.mentions` was False on all three
+        # bots, so the question fell through to ambient and the
+        # 30-minute cooldown ate it, twice. Three independent
+        # signals now count as a mention, so one missing payload
+        # field can never silence a direct question again:
+        # (1) the mention object, (2) the "<@id>" markup parsed
+        # from the content (message.raw_mentions), (3) the literal
+        # "@Name" text in the content.
         mentioned = self.user in message.mentions
+        if not mentioned and self.user is not None:
+            raw_mentions = getattr(message, "raw_mentions", []) or []
+            if self.user.id in raw_mentions:
+                mentioned = True
+        name_mentioned = bool(
+            re.search(
+                r"(?<!\w)@" + re.escape(self._persona.name) + r"(?!\w)",
+                text, flags=re.IGNORECASE,
+            )
+        )
+        if name_mentioned and not mentioned:
+            mentioned = True
+            self._log.info(
+                "mention text triggered reply (no mention object) "
+                "guild=%s channel=%s user=%s",
+                message.guild.id, message.channel.id, message.author.id,
+            )
         replied_to = self._is_reply_to_me(message)
         is_command = text.startswith(self._persona.command) or text == "!help"
         kind = trigger_kind(
@@ -633,19 +687,11 @@ class VolshiBot(discord.Client):
             if not recorded:
                 self._note_seen(message, text)
             return
-        # No trigger — but someone may have typed "@Name" without
-        # Discord resolving it into a mention object. That used to
-        # vanish silently into ambient (which rejects it without a
-        # trace in most channels). Log it so a missed tag is visible.
-        if re.search(
-            r"(?<!\w)@" + re.escape(self._persona.name) + r"(?!\w)",
-            text, flags=re.IGNORECASE,
-        ):
-            self._log.warning(
-                "mention text seen but no mention object guild=%s "
-                "channel=%s user=%s — not replying",
-                message.guild.id, message.channel.id, message.author.id,
-            )
+        # No trigger: a literal "@Name" in the text already counts
+        # as a mention above (2026-11-05, 18:44 ET hang), so
+        # reaching here means the message named nobody — it goes
+        # to ambient, where a real question still gets answered
+        # even inside the cooldown (see _ambient).
         recorded = await self._ambient(message, text, received)
         if not recorded:
             self._note_seen(message, text)
@@ -801,13 +847,28 @@ class VolshiBot(discord.Client):
         if not ambient_candidate(text, last_seen, now):
             return False
         if not ambient_allowed(self._last_ambient.get(channel.id), False, now):
-            # A real question to the room that got dropped by the
-            # 30-minute cooldown — log it, or the stall is invisible.
-            self._log.warning(
-                "ambient reply dropped: cooldown guild=%s channel=%s user=%s",
-                message.guild.id, channel.id, message.author.id,
-            )
-            return False
+            # Cooldown must never eat a real question (2026-11-05,
+            # 18:44 ET hang): Darren's "@Elara @ARCHETRON @Caveman
+            # Would you all like to talk to each other?" was
+            # dropped on the 30-minute cooldown, twice — someone
+            # asking the room a question must not get silence
+            # (Darren's rule, 2026-11-05). A question ends with
+            # "?" — answer it even inside the cooldown. Anything
+            # else is still dropped, and logged distinctly so the
+            # two cases never look the same in the console again.
+            if text.rstrip().endswith("?"):
+                self._log.info(
+                    "ambient question answered inside cooldown "
+                    "guild=%s channel=%s user=%s",
+                    message.guild.id, channel.id, message.author.id,
+                )
+            else:
+                self._log.warning(
+                    "ambient reply dropped: cooldown (not a question) "
+                    "guild=%s channel=%s user=%s",
+                    message.guild.id, channel.id, message.author.id,
+                )
+                return False
         if len(text) > MAX_MESSAGE_CHARS:
             return False
         speaker = speaker_for(
