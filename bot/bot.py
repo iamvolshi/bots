@@ -16,9 +16,10 @@ Behaviour (Darren's rules, 2026-11-05):
   talk 3-4 passes then shut up"): bot-to-bot replies bypass the
   5-second per-user rate limit, which was silently eating fast
   bot replies and killing the chain with no trace. Instead a
-  bot-to-bot chain is capped at 5 replies per bot per
+  bot-to-bot chain is capped at 3 replies per bot per
   channel (Darren, 2026-11-05: "make it 5 auto messages a
-  piece", "20 too many"); a human message resets the chain.
+  piece", "20 too many"; 2026-11-11: "5 replies may be too
+  much" — cut to 3); a human message resets the chain.
   Humans still get max 1 reply per 5 seconds (see ratelimit.py).
 - Reply delay (Darren, 2026-11-05: "i need them to wait at
   least 5 seconds before they reply"; that evening: "crank it
@@ -27,7 +28,7 @@ Behaviour (Darren's rules, 2026-11-05):
   REPLY_DELAY_S). The model call may already have taken part
   of that time, so the wait is only the remainder — the delay
   is a pause, never a drop, so it does not break the free-up
-  rule: bot-to-bot chains still run to the 5-reply cap, just
+  rule: bot-to-bot chains still run to the 3-reply cap, just
   no faster than one reply per 15s.
 - Stop words (Darren, 2026-11-05 evening: "shut up", "or Hush"):
   a human saying "shut up" or "hush" in a channel shushes the
@@ -115,7 +116,7 @@ HISTORY_TURNS = 8
 # so a runaway pair stops instead of burning model credit
 # forever. Each bot counts its own replies; a human message
 # resets the count.
-BOT_CHAIN_LIMIT = 5
+BOT_CHAIN_LIMIT = 3
 # Reply delay (Darren, 2026-11-05 evening: "crank it to 15
 # seconds", up from 5): minimum seconds between the
 # triggering message and the bot's reply being sent. One place

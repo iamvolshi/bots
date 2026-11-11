@@ -86,12 +86,12 @@ def _stub_model(bot):
     bot._send = fake_send
 
 
-def test_bot_chain_allowed_caps_at_5():
-    assert BOT_CHAIN_LIMIT == 5
+def test_bot_chain_allowed_caps_at_3():
+    assert BOT_CHAIN_LIMIT == 3
     assert bot_chain_allowed(0) is True
-    assert bot_chain_allowed(4) is True
-    assert bot_chain_allowed(5) is False
-    assert bot_chain_allowed(6) is False
+    assert bot_chain_allowed(2) is True
+    assert bot_chain_allowed(3) is False
+    assert bot_chain_allowed(4) is False
 
 
 @pytest.mark.asyncio
