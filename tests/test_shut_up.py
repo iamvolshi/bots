@@ -19,7 +19,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bot.bot import VolshiBot, is_stop_word
+from bot.bot import BOT_CHAIN_LIMIT, VolshiBot, is_stop_word
 from bot.config import Config
 from bot.engines import EngineLoop
 from bot.persona import load_cartridge
@@ -108,7 +108,7 @@ async def test_human_shut_up_shushes_channel(tmp_path):
     msg = _message(_author(DARREN_ID, False), "shut up", channel)
     await bot._on_message(msg)
     assert channel.id in bot._shushed
-    assert bot._bot_chain[channel.id] == 5
+    assert bot._bot_chain[channel.id] == BOT_CHAIN_LIMIT
 
 
 @pytest.mark.asyncio
@@ -135,7 +135,7 @@ async def test_bot_reply_dropped_while_shushed(tmp_path, caplog):
     _stub_model(bot)
     channel = _channel()
     bot._shushed.add(channel.id)
-    bot._bot_chain[channel.id] = 5
+    bot._bot_chain[channel.id] = BOT_CHAIN_LIMIT
     msg = _message(_author(ELARA_ID, True, "Elara"), "@ARCHETRON hi", channel)
     assert await bot._reply_to(msg, "@ARCHETRON hi", False, True) is False
     assert "shushed" in caplog.text
