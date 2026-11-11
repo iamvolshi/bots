@@ -34,7 +34,7 @@ def test_caveman_cartridge_loads():
 
 def test_caveman_system_prompt_is_caveman_register():
     persona = load_cartridge(CAVEMAN_CARTRIDGE)
-    assert "Stone heavy. Me carry." in persona.system_prompt
+    assert "Stone heavy. Stick long. Fire hot." in persona.system_prompt
     assert "Never break character" in persona.system_prompt
     assert "Short bursts" in persona.system_prompt
     assert "Simple words" in persona.system_prompt
@@ -97,5 +97,5 @@ async def test_call_model_is_one_call_in_caveman_voice(monkeypatch, tmp_path):
     # One call, and it went out with the caveman system prompt.
     assert len(calls) == 1
     assert calls[0]["system_prompt"] == persona.system_prompt
-    assert "Stone heavy. Me carry." in calls[0]["system_prompt"]
+    assert "Stone heavy. Stick long. Fire hot." in calls[0]["system_prompt"]
     assert "Darren: is the server down?" in calls[0]["user_text"]
