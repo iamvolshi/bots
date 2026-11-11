@@ -525,7 +525,7 @@ class VolshiBot(discord.Client):
     async def on_member_join(self, member: discord.Member) -> None:
         # Join greetings are opt-in (config.join_greet /
         # AMBIENT_JOIN_GREET) and gated HERE — the Members intent
-        # itself is requested always now, so this event fires
+        # itself is requested always now, so this event triggers
         # whether or not greetings are on, and the flag is what
         # keeps them off.
         if not self._config.join_greet:

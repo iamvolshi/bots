@@ -36,7 +36,7 @@ KNOWN_PERSONS: dict[int, tuple[str, str]] = {
     1568039261800898640: (
         "Caveman",
         "a fellow persona, the caveman — short bursts, simple "
-        "words, stone, stick, fire, water, tribe — stays close",
+        "words, stone, stick, water, tribe — stays close",
     ),
 }
 

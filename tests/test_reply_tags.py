@@ -85,7 +85,7 @@ def test_reply_addressee_bot_speaker_beats_passing_mention():
     # called, so I stayed" to Caveman, and he answered @HACKASS.
     assert reply_addressee(
         "Elara", [],
-        "still here. Darren called, so I stayed. You by the fire too?",
+        "still here. Darren called, so I stayed. You by the river too?",
         "Caveman",
     ) == "Elara"
     # Same shape as the 11:33/11:36 ET slips: a bot message that
