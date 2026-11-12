@@ -58,10 +58,16 @@ Ambient mode: VOLSHi only, #volvabard and #general. Someone who
 speaks does not get silence (Darren, 2026-11-05): a first message
 after a silence, or a real question to the room, always gets an
 answer. The model may PASS only on a join greeting or a self-started
-conversation. Guardrails, all in-memory:
+conversation. Guardrails (the claim is a shared file, the rest
+are in-memory):
 - max 1 ambient reply per channel per 30 minutes
 - never two of its messages in a row without a person replying
 - ambient replies are to people only, never to other bots
+- a message addressed to someone else is theirs to answer —
+  ambient stays out (Darren, 2026-11-11: "they are just swarming")
+- one ambient reply per message across ALL bots: the first bot
+  to claim the message id in the shared data/ambient-claims/
+  dir sends it, the rest stay quiet (same rule, same night)
 - it greets a new member once, in #general
 - it may start one conversation per channel per 24 hours, only
   after 4 hours of silence in that channel
@@ -86,10 +92,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import time
 import traceback
 from collections import defaultdict, deque
+from pathlib import Path
 
 import discord
 from discord.ext import tasks
@@ -124,6 +132,17 @@ BOT_CHAIN_LIMIT = 3
 # replies, commands, ambient, join greets, starters).
 REPLY_DELAY_S = 15.0
 AMBIENT_COOLDOWN_S = 30 * 60
+# Swarm rule (Darren, 2026-11-11, 20:44 ET: "they are just
+# swarming"): one ambient reply per message across ALL bots.
+# Each bot is its own process with its own in-memory cooldown,
+# so the cooldowns never coordinated — all three answered the
+# same message at 19:58 ET. The claim is a file in a SHARED
+# dir (data/ambient-claims/, one dir for all personas on the
+# box), created atomically: the first bot to claim a message
+# id sends the ambient reply, the rest stay quiet. Claims
+# expire after an hour so a stale file can never silence a
+# channel forever.
+AMBIENT_CLAIM_TTL_S = 3600
 GREET_AFTER_SILENCE_S = 6 * 3600
 STARTER_AFTER_SILENCE_S = 4 * 3600
 STARTER_COOLDOWN_S = 24 * 3600
@@ -171,6 +190,51 @@ def ambient_allowed(
     if last_ambient is not None and now - last_ambient < AMBIENT_COOLDOWN_S:
         return False
     return True
+
+
+def claim_ambient_reply(
+    claims_dir, channel_id: int, message_id: int, owner: str
+) -> bool:
+    """Claim one message id for an ambient reply, across processes.
+
+    Atomic create (O_CREAT | O_EXCL): the first bot to claim
+    wins, the rest get FileExistsError and stay quiet. Returns
+    True when this caller owns the claim. Any unexpected error
+    fails OPEN (returns True) — a broken claims dir must never
+    silence a bot; the claim is a courtesy, not a gate.
+    """
+    try:
+        path = Path(claims_dir)
+        path.mkdir(parents=True, exist_ok=True)
+        claim = path / f"{channel_id}-{message_id}.claim"
+        fd = os.open(claim, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, f"{owner} {time.time()}\n".encode("utf-8"))
+        finally:
+            os.close(fd)
+        return True
+    except FileExistsError:
+        return False
+    except OSError:
+        return True
+
+
+def prune_ambient_claims(
+    claims_dir, now: float, ttl_s: float = AMBIENT_CLAIM_TTL_S
+) -> None:
+    """Best-effort expiry of stale ambient claims. Never raises."""
+    try:
+        path = Path(claims_dir)
+        if not path.is_dir():
+            return
+        for claim in path.glob("*.claim"):
+            try:
+                if now - claim.stat().st_mtime > ttl_s:
+                    claim.unlink()
+            except OSError:
+                continue
+    except OSError:
+        return
 
 
 # Stop words (Darren, 2026-11-05 evening): "shut up" or "hush".
@@ -245,6 +309,34 @@ def addressee_names(message, self_id: int | None) -> list[str]:
         if name and name not in names:
             names.append(name)
     return names
+
+
+def addressed_to_other(message, self_id: int | None) -> bool:
+    """True if a message is addressed to a specific other person.
+
+    Swarm rule (Darren, 2026-11-11): a message addressed to
+    someone else is theirs to answer — the bots stay out of
+    ambient. Two signals: the message mentions someone besides
+    the bot, or it replies to someone else's message. A reply
+    to the author's own message does not count — that is a
+    follow-up to themselves, not an addressee. A message
+    addressed to nobody (plain room chatter, a question to the
+    room) is NOT addressed to another — ambient may answer it.
+    """
+    if addressee_names(message, self_id):
+        return True
+    ref = getattr(message, "reference", None)
+    resolved = getattr(ref, "resolved", None) if ref is not None else None
+    author = getattr(resolved, "author", None) if resolved is not None else None
+    author_id = getattr(author, "id", None)
+    own_id = getattr(getattr(message, "author", None), "id", None)
+    if (
+        author_id is not None
+        and author_id != self_id
+        and author_id != own_id
+    ):
+        return True
+    return False
 
 
 def readable_text(text: str) -> str:
@@ -900,6 +992,20 @@ class VolshiBot(discord.Client):
                 message.guild.id, channel.id, message.author.id,
             )
             return False
+        # Swarm rule (Darren, 2026-11-11): a message addressed
+        # to someone else is theirs to answer. Kelly's "@HACKASS
+        # i was outside cleaning my shed..." at 19:58 ET was
+        # addressed to Darren, and all three bots answered it
+        # anyway. Addressed messages never reach ambient.
+        if addressed_to_other(
+            message, self.user.id if self.user is not None else None
+        ):
+            self._log.info(
+                "ambient reply dropped: addressed to someone else "
+                "guild=%s channel=%s user=%s",
+                message.guild.id, channel.id, message.author.id,
+            )
+            return False
         self._ambient_channel_ids.add(channel.id)
         now = time.monotonic()
         self._last_message[channel.id] = now
@@ -953,6 +1059,27 @@ class VolshiBot(discord.Client):
                 message.guild.id, channel.id, message.author.id,
             )
             return False
+        # Swarm rule: one ambient reply per message across all
+        # bots. The claim is taken only once a real reply exists
+        # — a model error claims nothing, so another bot can
+        # still answer. The claims dir is the SHARED data base,
+        # not the per-persona dir: all three processes on the
+        # box see the same claims. A message with no id cannot
+        # be claimed — fail open and send, the claim is a
+        # courtesy, not a gate.
+        message_id = getattr(message, "id", None)
+        if message_id is not None:
+            claims_dir = Path(self._config.data_dir) / "ambient-claims"
+            prune_ambient_claims(claims_dir, time.time())
+            if not claim_ambient_reply(
+                claims_dir, channel.id, message_id, self._persona.name
+            ):
+                self._log.info(
+                    "ambient reply dropped: another bot answered "
+                    "guild=%s channel=%s user=%s",
+                    message.guild.id, channel.id, message.author.id,
+                )
+                return False
         sent = await self._send(
             channel, reply, self._members_for(message), since=received
         )

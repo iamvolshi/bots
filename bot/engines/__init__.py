@@ -110,9 +110,16 @@ class EngineContext:
             + (" — the remainder day, day 365" if self.stamp.is_remainder_day else "")
             + f"). Tick {self.stamp.tick}. The day is the only constant.",
         )
+        # Darren's rule (2026-11-11): no bot prints a full KID or
+        # event id in chat. The model parrots this block —
+        # ARCHETRON echoed the full KID and event id verbatim in
+        # #volvabard at 19:58 ET — so the block itself carries
+        # only the first 6 characters of each. The model cannot
+        # echo what it never sees; the full ids stay in the
+        # record and the log, never in the prompt.
         lines.append(
             "KATIE: this message is registered as event "
-            f"{self.record.event_id}, KID {self.record.kid}, "
+            f"{self.record.event_id[:6]}..., KID {self.record.kid[:6]}..., "
             f"trust {self.record.trust:.2f} (ungraded midpoint in v1). "
             "The record is append-only; nothing here rewrites it."
         )

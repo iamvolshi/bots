@@ -15,6 +15,7 @@ is stubbed out wherever a test would otherwise wait.
 import logging
 import sys
 import time
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -31,6 +32,7 @@ REPO = Path(__file__).resolve().parent.parent
 CARTRIDGE = REPO / "cartridges" / "archetron.json"
 ELARA_ID = 1567844654722846760
 DARREN_ID = 1500742985783050280
+_MSG_IDS = count(1)
 
 
 def _make_bot(tmp_path, join_greet=False):
@@ -64,6 +66,10 @@ class _Channel:
 
 def _message(author, text, channel, mentions=None):
     return SimpleNamespace(
+        # Fake Discord message id: unique per message, so the
+        # ambient-claim path (one reply per message across bots)
+        # is exercised exactly as live.
+        id=next(_MSG_IDS),
         author=author,
         content=text,
         mentions=mentions or [],

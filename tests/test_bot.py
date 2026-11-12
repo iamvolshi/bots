@@ -484,3 +484,100 @@ async def test_join_greet_flag_gates_greeting_not_intent(tmp_path):
     member2 = ProbeMember()
     await _make_bot(join_greet=True, tmp_path=tmp_path).on_member_join(member2)
     assert member2.touched == ["guild"]
+
+
+def test_engine_context_never_shows_full_kid_or_event_id(tmp_path):
+    """Swarm night, 2026-11-11: ARCHETRON echoed the full KID and
+    event id verbatim at 19:58 ET because the engine-context block
+    handed them to the model. The block now carries only the
+    first 6 characters — the model cannot echo what it never sees."""
+    from bot.engines import EngineLoop
+
+    loop = EngineLoop(data_dir=tmp_path / "archetron")
+    loop.boot()
+    ctx = loop.run(
+        user_text="hello",
+        channel_id=123,
+        trigger="reply",
+        author_id=1500742985783050280,
+        author_name="Darren",
+    )
+    assert len(ctx.record.kid) == 32
+    text = ctx.to_text()
+    assert ctx.record.kid not in text
+    assert ctx.record.event_id not in text
+    assert ctx.record.kid[:6] in text
+    assert ctx.record.event_id[:6] in text
+
+
+def test_addressed_to_other_mention_reply_and_room():
+    """Swarm rule (Darren, 2026-11-11): a message addressed to
+    someone else is theirs to answer — ambient stays out."""
+    from types import SimpleNamespace
+
+    from bot.bot import addressed_to_other
+
+    darren_id = 1500742985783050280
+    self_id = 1567893170962833508
+    kelly_id = 999000111222333444
+
+    def message(mentions=(), raw=(), reference=None, author_id=kelly_id):
+        return SimpleNamespace(
+            mentions=list(mentions),
+            raw_mentions=list(raw),
+            reference=reference,
+            author=SimpleNamespace(id=author_id),
+        )
+
+    def member(user_id, name):
+        return SimpleNamespace(id=user_id, display_name=name, name=name)
+
+    # Mention of another person -> addressed to them.
+    assert addressed_to_other(
+        message(mentions=[member(darren_id, "Darren")]), self_id
+    ) is True
+    # Raw mention markup, no mention objects -> still addressed.
+    assert addressed_to_other(message(raw=[darren_id]), self_id) is True
+    # Mention of the bot itself only -> not addressed to another.
+    assert addressed_to_other(
+        message(mentions=[member(self_id, "ARCHETRON")]), self_id
+    ) is False
+    # Reply to another person's message -> addressed to them.
+    ref = SimpleNamespace(
+        resolved=SimpleNamespace(author=SimpleNamespace(id=darren_id))
+    )
+    assert addressed_to_other(message(reference=ref), self_id) is True
+    # Reply to the author's own message -> not an addressee.
+    own_ref = SimpleNamespace(
+        resolved=SimpleNamespace(author=SimpleNamespace(id=kelly_id))
+    )
+    assert addressed_to_other(message(reference=own_ref), self_id) is False
+    # Reply to the bot -> not addressed to another.
+    bot_ref = SimpleNamespace(
+        resolved=SimpleNamespace(author=SimpleNamespace(id=self_id))
+    )
+    assert addressed_to_other(message(reference=bot_ref), self_id) is False
+    # Plain room chatter, no addressee -> ambient may answer.
+    assert addressed_to_other(message(), self_id) is False
+
+
+def test_ambient_claim_first_wins_and_prune_expires(tmp_path):
+    """Swarm rule: one ambient reply per message across all bots.
+    The claim is an atomic file create in a shared dir."""
+    import os
+    import time
+
+    from bot.bot import claim_ambient_reply, prune_ambient_claims
+
+    claims = tmp_path / "ambient-claims"
+    assert claim_ambient_reply(claims, 111, 1, "ARCHETRON") is True
+    assert claim_ambient_reply(claims, 111, 1, "Elara") is False
+    assert claim_ambient_reply(claims, 111, 2, "Elara") is True
+    assert claim_ambient_reply(claims, 222, 1, "Caveman") is True
+    # Stale claims expire; fresh ones survive.
+    stale = claims / "111-1.claim"
+    os.utime(stale, (time.time() - 7200, time.time() - 7200))
+    prune_ambient_claims(claims, time.time(), ttl_s=3600)
+    assert not stale.exists()
+    assert (claims / "111-2.claim").exists()
+    assert claim_ambient_reply(claims, 111, 1, "Elara") is True
