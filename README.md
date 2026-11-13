@@ -140,7 +140,10 @@ durable pool.
   cartridge loader); Elara persona verbatim from her bot HEAD
   7b71411 (`bot/persona.py` constants → `cartridges/elara.json`).
 - KATIE: `~/workspace/katie-repo` (`kid.rs`, `store.rs`) — ported,
-  not vendored (Rust, no FFI/CLI/HTTP).
+  not vendored (Rust, no FFI/CLI/HTTP when the port was written).
+  Note: volshi-ai/KATIE has since gained `katied`, a loopback HTTP
+  daemon serving the contract; the port stands, and whether the bot
+  should call `katied` instead is an open decision.
 - ERIE / ELLE: `~/workspace/erie`, `~/workspace/elle-repo` — Python,
   directly importable, but vendoring the full engines was not
   clean for this bot; minimal faithful ports instead, labelled above.
