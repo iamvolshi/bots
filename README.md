@@ -51,6 +51,8 @@ bot/
     __init__.py    the loop: TEMPE -> KATIE -> ERIE -> ELLE
     tempe.py       TEMPE port, tick persisted across restarts
     katie.py       KATIE port: real KID, hash-chained append-only K-record
+    kid.py         KID minting + hash-chain primitives (pure functions,
+                   ported from `kid.rs`/`store.rs`; imported by katie.py)
     erie.py        ERIE minimal port: retrieval over the durable K-record
     elle.py        ELLE minimal port: derive() actually derives lessons
 cartridges/
