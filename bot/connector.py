@@ -37,8 +37,13 @@ Limits, said plainly:
   kernel. The connector names the booted kernel 1 and serves the
   real tag as its label in /kidmap. One kernel, one handle.
 
-Binds 127.0.0.1 only. CORS is open so the built app on another
-local port can call it.
+Binds 127.0.0.1 only. A request carrying an Origin header is served
+only when that origin is a loopback page (http://127.0.0.1:<port> or
+http://localhost:<port>) or listed in CONNECTOR_ALLOW_ORIGINS
+(comma-separated); any other web page gets HTTP 403, so a page open in
+the browser cannot spend model credits or read the record. Requests
+with no Origin (curl, scripts) are served. One lock covers every call,
+so reads wait while a /chat model call runs.
 """
 from __future__ import annotations
 
@@ -46,6 +51,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -69,6 +75,9 @@ CONNECTOR_CHANNEL_ID = 1
 # Who the loop records as the speaker of an HTTP turn.
 CONNECTOR_SPEAKER = "Audit UI"
 DEFAULT_PORT = 8787
+# The only address the connector listens on.
+BIND_HOST = "127.0.0.1"
+_LOOPBACK_ORIGIN = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$")
 
 # reply_fn(user_text, history, system_prompt, engine_context) -> reply
 ReplyFn = Callable[[str, list, str, str], str]
@@ -104,6 +113,8 @@ def map_entry(record: KatieRecord) -> dict:
         "t_time": _iso(record.tek_t),
         "e_time": "",  # the loop records no event time (tek_e is 0)
         "k_time": "",  # the loop never closes an interval (k_end None)
+        # Display text: joined with ", ". Not reversible if an item
+        # holds a comma; turns carry one item.
         "evidence": ", ".join(str(e) for e in (record.evidence or [])),
         "reason": record.reason,
         "prev_hash": record.prev_hash,
@@ -115,11 +126,11 @@ def is_live_at(record: KatieRecord, at_ms: int) -> bool:
 
     The loop's k_start is an ordinal, so the start TIME is tek_t
     (the second the entry entered the record). k_end is always None
-    in the loop, so the end bound never cuts.
+    in the loop (never closed), so there is no end bound to apply.
+    If the loop ever closes intervals, k_end needs its own time
+    mapping first: it is an ordinal, not epoch ms.
     """
-    if record.tek_t * 1000 > at_ms:
-        return False
-    return record.k_end is None or at_ms < record.k_end
+    return record.tek_t * 1000 <= at_ms
 
 
 def ask_result(question: str, erie: ErieResult) -> dict:
@@ -276,7 +287,14 @@ class Connector:
                 message, history, self.persona.system_prompt, ctx.to_text()
             )
         except Exception as exc:  # the model call failed
-            raise ConnectorError(502, f"model call failed: {exc}") from exc
+            # The user turn is already recorded, as in the bot on a
+            # ModelError. The detail goes to the log, not the reply:
+            # provider error text can carry request details.
+            logging.getLogger("connector").warning("model call failed: %s", exc)
+            raise ConnectorError(
+                502, "model call failed (see the connector log); "
+                "the message was recorded, no reply was"
+            ) from exc
         reply = reply[: self.persona.max_reply_chars]
         lessons_in_prompt = list(ctx.lessons)
         new_lessons = self.loop.record_reply(
@@ -368,23 +386,54 @@ class Connector:
         )
 
 
+def allowed_origins() -> tuple[str, ...]:
+    """Extra browser origins allowed besides loopback pages."""
+    return tuple(
+        o.strip().rstrip("/") for o in
+        os.environ.get("CONNECTOR_ALLOW_ORIGINS", "").split(",") if o.strip()
+    )
+
+
+def origin_allowed(origin: str | None) -> bool:
+    """No Origin (not a browser page) or a loopback / listed one."""
+    if origin is None:
+        return True
+    return bool(_LOOPBACK_ORIGIN.match(origin)) or origin in allowed_origins()
+
+
 def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         server_version = "audit-connector/1"
+
+        def _cors(self) -> None:
+            origin = self.headers.get("Origin")
+            if origin is not None and origin_allowed(origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
 
         def _send(self, status: int, payload: object) -> None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._cors()
             self.end_headers()
             self.wfile.write(data)
 
         def _run(self, method: str) -> None:
+            if not origin_allowed(self.headers.get("Origin")):
+                self._send(403, {"error": "origin not allowed: the connector serves loopback pages "
+                                 "and CONNECTOR_ALLOW_ORIGINS only"})
+                return
             body = None
             if method == "POST":
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    length = -1
+                if length < 0:
+                    self._send(400, {"error": "bad Content-Length"})
+                    return
                 raw = self.rfile.read(length) if length else b""
                 try:
                     body = json.loads(raw.decode("utf-8")) if raw else {}
@@ -398,6 +447,9 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
                 self._send(200, connector.handle(method, self.path, body))
             except ConnectorError as exc:
                 self._send(exc.status, exc.body)
+            except Exception:  # a bug: still answer in words
+                logging.getLogger("connector").exception("connector failed")
+                self._send(500, {"error": "connector failed (see the connector log)"})
 
         def do_GET(self) -> None:  # noqa: N802
             self._run("GET")
@@ -406,8 +458,11 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
             self._run("POST")
 
         def do_OPTIONS(self) -> None:  # noqa: N802  (CORS preflight)
+            if not origin_allowed(self.headers.get("Origin")):
+                self._send(403, {"error": "origin not allowed"})
+                return
             self.send_response(204)
-            self.send_header("Access-Control-Allow-Origin", "*")
+            self._cors()
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "content-type")
             self.send_header("Content-Length", "0")
@@ -501,7 +556,7 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     port = int(os.environ.get("CONNECTOR_PORT", str(DEFAULT_PORT)))
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(connector))
+    server = ThreadingHTTPServer((BIND_HOST, port), make_handler(connector))
     print(
         f"connector serving persona={persona.name} account={persona.slug} "
         f"kid={CONNECTOR_KID}:{connector.kid_tag} data={data_dir} "

@@ -234,24 +234,77 @@ def test_update_is_not_served(served):
     assert status == 404 and "not a connector call" in body["error"]
 
 
-def test_cors_preflight(served):
+def raw(base, path, method="GET", data=None, headers=None):
+    req = urllib.request.Request(base + path, data=data, method=method, headers=headers or {})
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as err:
+        return err.code, dict(err.headers), err.read()
+
+
+def test_cors_loopback_origin_is_echoed(served):
     _, base = served
-    req = urllib.request.Request(base + "/chat", method="OPTIONS")
-    with urllib.request.urlopen(req) as resp:
-        assert resp.status == 204
-        assert resp.headers["Access-Control-Allow-Origin"] == "*"
+    origin = "http://127.0.0.1:5173"
+    status, headers, _ = raw(base, "/chat", "OPTIONS", headers={"Origin": origin})
+    assert status == 204 and headers["Access-Control-Allow-Origin"] == origin
+    status, headers, _ = raw(base, "/kidmap", headers={"Origin": "http://localhost:4173"})
+    assert status == 200 and headers["Access-Control-Allow-Origin"] == "http://localhost:4173"
 
 
-def test_model_failure_is_a_502(tmp_path):
+def test_foreign_origin_is_refused(served, monkeypatch):
+    c, base = served
+    evil = "https://example.com"
+    status, headers, _ = raw(base, "/chat", "OPTIONS", headers={"Origin": evil})
+    assert status == 403 and "Access-Control-Allow-Origin" not in headers
+    # A no-preflight POST from a foreign page is refused before the loop runs.
+    status, _, body = raw(base, "/chat", "POST", b'{"message": "spend"}',
+                          {"Origin": evil, "content-type": "text/plain"})
+    assert status == 403 and "origin not allowed" in json.loads(body)["error"]
+    assert records(c) == []
+    assert raw(base, "/entries", headers={"Origin": "http://127.0.0.1.example.com"})[0] == 403
+    monkeypatch.setenv("CONNECTOR_ALLOW_ORIGINS", "https://example.com/")
+    assert raw(base, "/entries", headers={"Origin": evil})[0] == 200
+
+
+def test_bad_bodies_are_400_in_words(served):
+    _, base = served
+    for data in (b"not json", b"[1, 2]"):
+        status, _, body = raw(base, "/chat", "POST", data, {"content-type": "application/json"})
+        assert status == 400 and json.loads(body)["error"]
+    status, _, body = raw(base, "/chat", "POST", b"{}", {"Content-Length": "-5"})
+    assert status == 400 and json.loads(body)["error"] == "bad Content-Length"
+
+
+def test_unexpected_failure_is_a_500_in_words(served, monkeypatch):
+    c, base = served
+    monkeypatch.setattr(c, "entries", lambda: 1 / 0)
+    status, _, body = raw(base, "/entries")
+    assert status == 500 and "connector failed" in json.loads(body)["error"]
+
+
+def test_model_failure_is_a_502_and_keeps_the_user_turn(tmp_path):
     persona = load_cartridge(REPO / "cartridges" / "archetron.json")
 
     def broken(*_a):
-        raise RuntimeError("no route")
+        raise RuntimeError("secret-ish provider detail")
 
     c = boot_connector(persona, tmp_path / "x", broken)
-    with pytest.raises(conn.ConnectorError) as err:
-        c.handle("POST", "/chat", {"message": "hi"})
-    assert err.value.status == 502
+    server = conn.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        status, body = call(f"http://127.0.0.1:{server.server_address[1]}", "/chat", {"message": "hi"})
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert status == 502
+    assert "secret-ish" not in body["error"] and "recorded" in body["error"]
+    # As in the bot on a ModelError: the user turn stays, no reply turn.
+    assert [r.role for r in records(c)] == ["user"]
+
+
+def test_connector_binds_loopback_only():
+    assert conn.BIND_HOST == "127.0.0.1"
 
 
 # -- mappings --------------------------------------------------------
