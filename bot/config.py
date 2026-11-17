@@ -68,6 +68,127 @@ class ConfigError(Exception):
     """Raised for a missing or invalid configuration value."""
 
 
+# -- model routes ----------------------------------------------------
+#
+# A route is one provider + model + key + endpoint, read from the env.
+# Four providers, each a branch below; anything else is refused. Keys
+# come from the env only and are repr=False.
+#
+#   meta        META_MODEL_API_KEY (or MODEL_API_KEY), META_MODEL_API_URL,
+#               model default muse-spark-1.3-contributor
+#   openrouter  OPENROUTER_API_KEY, model default meta/muse-glimmer-30b
+#   subq        SUBQ_API_KEY, SUBQ_MODEL (REQUIRED: the chat model id
+#               comes from the SubQ console, none is guessed),
+#               SUBQ_BASE_URL default https://api.subq.ai/v1
+#   mercury     INCEPTION_API_KEY, MERCURY_MODEL default mercury-3,
+#               INCEPTION_BASE_URL default https://api.inceptionlabs.ai/v1
+#               (shape from volshi-ai/trifecta service/mercury_client.py)
+
+PROVIDERS = ("meta", "openrouter", "subq", "mercury")
+META_DEFAULT_URL = "https://api.meta.ai/v1/chat/completions"
+SUBQ_DEFAULT_BASE = "https://api.subq.ai/v1"
+INCEPTION_DEFAULT_BASE = "https://api.inceptionlabs.ai/v1"
+# SubQ Snap answers with probabilities, no text: a decision model,
+# never a voice.
+DECISION_ONLY_MODELS = frozenset({"subq-snap-preview"})
+
+
+@dataclass(frozen=True)
+class Route:
+    provider: str
+    model: str
+    api_key: str = field(repr=False)
+    url: str = ""
+
+    def public(self) -> dict:
+        """What may be shown: provider and model, never the key."""
+        return {"provider": self.provider, "model": self.model}
+
+
+def _env(name: str) -> str:
+    return os.environ.get(name, "").strip()
+
+
+def route_for(provider: str, model: str = "") -> Route:
+    """Resolve one provider + model from the env. Raises ConfigError
+    naming the missing or invalid setting; never guesses."""
+    provider = (provider or "").strip().lower()
+    model = (model or "").strip()
+    if provider == "meta":
+        model = model or "muse-spark-1.3-contributor"
+        key_name = "META_MODEL_API_KEY"
+        key = _env("META_MODEL_API_KEY") or _env("MODEL_API_KEY")
+        url = _env("META_MODEL_API_URL") or META_DEFAULT_URL
+        hint = " (MODEL_PROVIDER=meta; get a key at https://dev.meta.ai/api-keys)"
+    elif provider == "openrouter":
+        model = model or "meta/muse-glimmer-30b"
+        key_name = "OPENROUTER_API_KEY"
+        key = _env("OPENROUTER_API_KEY")
+        url = ""
+        hint = " (MODEL_PROVIDER=openrouter; see .env.example)"
+    elif provider == "subq":
+        model = model or _env("SUBQ_MODEL")
+        if not model:
+            raise ConfigError(
+                "SUBQ_MODEL not set (the SubQ chat model id comes from "
+                "the SubQ console; none is guessed)"
+            )
+        if model in DECISION_ONLY_MODELS:
+            raise ConfigError(
+                f"SUBQ_MODEL {model!r} is a decision model (probabilities, "
+                "no text) and can never be a voice"
+            )
+        key_name = "SUBQ_API_KEY"
+        key = _env("SUBQ_API_KEY")
+        url = (_env("SUBQ_BASE_URL") or SUBQ_DEFAULT_BASE).rstrip("/") + "/chat/completions"
+        hint = " (provider subq)"
+    elif provider == "mercury":
+        model = model or _env("MERCURY_MODEL") or "mercury-3"
+        key_name = "INCEPTION_API_KEY"
+        key = _env("INCEPTION_API_KEY")
+        url = (_env("INCEPTION_BASE_URL") or INCEPTION_DEFAULT_BASE).rstrip("/") + "/chat/completions"
+        hint = " (provider mercury)"
+    else:
+        raise ConfigError(
+            f"MODEL_PROVIDER must be one of {', '.join(PROVIDERS)}, got {provider!r}"
+        )
+    if not key:
+        raise ConfigError(f"{key_name} not set{hint}")
+    return Route(provider=provider, model=model, api_key=key, url=url)
+
+
+# Register -> route (Frankenstein's Book / Movie switch). Config, not
+# code: read from the env when the connector boots, so a .env edit and
+# a connector restart flips it, with no rebuild.
+#   MOVIE_PROVIDER / MOVIE_MODEL  default: the loop's own route
+#                                 (MODEL_PROVIDER / MODEL_NAME, i.e. meta
+#                                 Spark contributor).
+#   BOOK_PROVIDER                 mercury or subq. NO DEFAULT.
+#   BOOK_MODEL                    optional; else the provider's own
+#                                 model setting (MERCURY_MODEL / SUBQ_MODEL).
+REGISTERS = ("movie", "book")
+BOOK_PROVIDERS = ("mercury", "subq")
+
+
+def register_route(register: str) -> Route:
+    """The route one register position points at. ConfigError names
+    the missing setting; there is no fallback to the other register."""
+    if register == "movie":
+        provider = _env("MOVIE_PROVIDER") or _env("MODEL_PROVIDER") or "meta"
+        return route_for(provider, _env("MOVIE_MODEL") or _env("MODEL_NAME"))
+    if register == "book":
+        provider = _env("BOOK_PROVIDER").lower()
+        if not provider:
+            raise ConfigError(
+                "BOOK_PROVIDER not set (mercury or subq; Book has no default)"
+            )
+        if provider not in BOOK_PROVIDERS:
+            raise ConfigError(
+                f"BOOK_PROVIDER must be mercury or subq, got {provider!r}"
+            )
+        return route_for(provider, _env("BOOK_MODEL"))
+    raise ConfigError(f"register must be one of {', '.join(REGISTERS)}, got {register!r}")
+
 def load_config(env_path: Path | None = None) -> Config:
     """Load and validate configuration. Raises ConfigError with a
     plain-language message; callers print it and exit cleanly."""
@@ -79,42 +200,15 @@ def load_config(env_path: Path | None = None) -> Config:
     if not token:
         raise ConfigError("DISCORD_TOKEN not set")
 
-    provider = os.environ.get("MODEL_PROVIDER", "meta").strip().lower()
-    if provider not in ("openrouter", "meta"):
-        raise ConfigError(
-            f"MODEL_PROVIDER must be 'openrouter' or 'meta', got {provider!r}"
-        )
-
-    if provider == "openrouter":
-        model = os.environ.get(
-            "MODEL_NAME", "meta/muse-glimmer-30b"
-        ).strip()
-        key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-        if not key:
-            raise ConfigError(
-                "OPENROUTER_API_KEY not set "
-                "(MODEL_PROVIDER=openrouter; see .env.example)"
-            )
-        meta_url = ""
-    else:
-        # Meta route, verified 2026-11-05 (dev.meta.ai): base URL
-        # https://api.meta.ai/v1, Chat Completions, OpenAI-compatible.
-        # Key from https://dev.meta.ai/api-keys — never paste it in
-        # chat, put it straight in .env as META_MODEL_API_KEY.
-        model = os.environ.get("MODEL_NAME", "muse-spark-1.3-contributor").strip()
-        key = (
-            os.environ.get("META_MODEL_API_KEY", "").strip()
-            or os.environ.get("MODEL_API_KEY", "").strip()
-        )
-        if not key:
-            raise ConfigError(
-                "META_MODEL_API_KEY not set "
-                "(MODEL_PROVIDER=meta; get a key at "
-                "https://dev.meta.ai/api-keys)"
-            )
-        meta_url = os.environ.get(
-            "META_MODEL_API_URL", "https://api.meta.ai/v1/chat/completions"
-        ).strip()
+    # Meta route, verified 2026-11-05 (dev.meta.ai): base URL
+    # https://api.meta.ai/v1, Chat Completions, OpenAI-compatible.
+    # Keys go straight in .env, never in chat. subq and mercury are
+    # the two sockets added 2026-11-17 (see route_for).
+    route = route_for(
+        os.environ.get("MODEL_PROVIDER", "meta"), _env("MODEL_NAME")
+    )
+    provider, model, key = route.provider, route.model, route.api_key
+    meta_url = route.url
 
     base = Path(__file__).resolve().parent.parent
     cartridge = Path(

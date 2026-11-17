@@ -1,4 +1,13 @@
-"""Model client for the VOLSHi bots. One interface, two providers.
+"""Model client for the VOLSHi bots. One interface, four providers.
+
+Added 2026-11-17 for the Book/Movie switch: `subq` (SubQ,
+OpenAI-compatible, https://api.subq.ai/v1/chat/completions, Bearer
+SUBQ_API_KEY) and `mercury` (Inception Labs Mercury, OpenAI-compatible,
+https://api.inceptionlabs.ai/v1/chat/completions, Bearer
+INCEPTION_API_KEY; shape from volshi-ai/trifecta
+service/mercury_client.py). Neither gets Meta's `reasoning_effort`.
+Routes (provider + model + key + endpoint) are resolved in
+config.route_for; an unknown provider is refused.
 
 Default provider is Meta (verified, 2026-11-05, official docs):
 - Base URL https://api.meta.ai/v1, Chat Completions POST
@@ -33,6 +42,8 @@ import aiohttp
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 META_URL = "https://api.meta.ai/v1/chat/completions"
+SUBQ_URL = "https://api.subq.ai/v1/chat/completions"
+MERCURY_URL = "https://api.inceptionlabs.ai/v1/chat/completions"
 DEFAULT_MAX_TOKENS = 300
 
 
@@ -73,6 +84,23 @@ async def generate_reply(
         }
     elif provider == "meta":
         url = meta_url or META_URL
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+    elif provider == "subq":
+        # SubQ: OpenAI-compatible Chat Completions, Bearer SUBQ_API_KEY.
+        # `meta_url` carries the route's endpoint (config.route_for).
+        url = meta_url or SUBQ_URL
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
+    elif provider == "mercury":
+        # Mercury (Inception Labs): OpenAI-compatible, Bearer
+        # INCEPTION_API_KEY. Endpoint shape from volshi-ai/trifecta
+        # service/mercury_client.py.
+        url = meta_url or MERCURY_URL
         headers = {
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",

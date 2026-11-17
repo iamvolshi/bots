@@ -59,6 +59,17 @@ class Persona:
     # Where this persona came from: "flat-discord" or "chimera-0.6.0".
     source: str = "flat-discord"
     chimera_id: str = ""
+    # Optional per-register voices (Frankenstein's Book / Movie), as
+    # (register, prompt) pairs. Empty: every register uses system_prompt.
+    register_prompts: tuple[tuple[str, str], ...] = ()
+
+    def voice_for(self, register: str | None) -> str:
+        """The voice for one register position, else the cartridge's
+        system_prompt. No voice is ever composed here."""
+        for name, prompt in self.register_prompts:
+            if name == register:
+                return prompt
+        return self.system_prompt
 
     @property
     def help_command(self) -> str:
@@ -272,7 +283,23 @@ def _load_flat(data: dict, path: Path) -> Persona:
             data.get("model_name", "muse-spark-1.3-contributor")
         ),
         source="flat-discord",
+        register_prompts=_register_prompts(data, path),
     )
+
+
+def _register_prompts(data: dict, path: Path) -> tuple[tuple[str, str], ...]:
+    """Optional "register_prompts": {"book": "...", "movie": "..."}."""
+    raw = data.get("register_prompts") or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"cartridge {path}: register_prompts must be an object")
+    pairs = []
+    for name, prompt in raw.items():
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError(
+                f"cartridge {path}: register_prompts.{name} must be non-empty text"
+            )
+        pairs.append((str(name), prompt))
+    return tuple(pairs)
 
 
 def load_cartridge(path: Path) -> Persona:

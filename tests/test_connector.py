@@ -32,7 +32,16 @@ from bot.persona import load_cartridge
 REPO = Path(__file__).resolve().parent.parent
 
 
-def fake_reply(user_text, history, system_prompt, engine_context):
+from bot.config import ConfigError, Route
+
+FAKE_ROUTE = Route(provider="stub", model="stub-model", api_key="k", url="")
+
+
+def fake_resolve(register):
+    return FAKE_ROUTE
+
+
+def fake_reply(route, user_text, history, system_prompt, engine_context):
     assert system_prompt  # the cartridge voice is always sent
     assert "ENGINE CONTEXT" in engine_context
     return f"heard: {user_text}"
@@ -41,7 +50,7 @@ def fake_reply(user_text, history, system_prompt, engine_context):
 @pytest.fixture
 def served(tmp_path):
     persona = load_cartridge(REPO / "cartridges" / "archetron.json")
-    c = boot_connector(persona, tmp_path / persona.slug, fake_reply)
+    c = boot_connector(persona, tmp_path / persona.slug, fake_reply, resolve=fake_resolve)
     server = conn.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -289,7 +298,7 @@ def test_model_failure_is_a_502_and_keeps_the_user_turn(tmp_path):
     def broken(*_a):
         raise RuntimeError("secret-ish provider detail")
 
-    c = boot_connector(persona, tmp_path / "x", broken)
+    c = boot_connector(persona, tmp_path / "x", broken, resolve=fake_resolve)
     server = conn.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -355,7 +364,7 @@ def test_evidence_join_and_empty():
 def _tampered_dir(tmp_path):
     persona = load_cartridge(REPO / "cartridges" / "archetron.json")
     data_dir = tmp_path / persona.slug
-    c = boot_connector(persona, data_dir, fake_reply)
+    c = boot_connector(persona, data_dir, fake_reply, resolve=fake_resolve)
     c.handle("POST", "/chat", {"message": "an honest line"})
     path = c.loop.katie.record_path
     lines = path.read_text(encoding="utf-8").splitlines()

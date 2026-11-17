@@ -16,6 +16,7 @@ pagination:
     GET  /belief-pool?at=<ms>   entries live at that moment
     GET  /chain?kid=&subject=   one subject's entries, record order
     GET  /kidmap                KID handle -> KID tag
+    GET  /models                the live register -> provider/model map
 
 Boots like the bot: CARTRIDGE picks the ONE persona, DATA_DIR is the
 base, the record is data/<slug>/. A tampered record refuses to boot
@@ -28,8 +29,13 @@ EngineLoop.record_reply. HTTP only: no Discord, no ambient, no tags.
 Limits, said plainly:
 - One booted persona. /chat with another persona name is refused
   (HTTP 409) with the booted one named.
-- Register (Frankenstein's book / movie) is pending: the loop has no
-  register machinery, so the field is accepted and not acted on.
+- Register (Frankenstein's book / movie) picks the MODEL from config
+  (config.register_route: Movie -> MOVIE_PROVIDER/MOVIE_MODEL, default
+  the loop's own Spark route; Book -> BOOK_PROVIDER, mercury or subq,
+  no default) and the voice from the cartridge's register_prompts when
+  it has them. Every /chat reply says which provider + model served
+  it in served_by. A Book turn with no Book config is refused (503)
+  before anything is recorded; it never falls back to Movie.
 - POST /update is not served. The app's live adapter keeps its
   typed error for it.
 - No reply links: the loop marks no spans in its replies.
@@ -62,7 +68,7 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .arche import boot_arche
-from .config import load_dotenv
+from .config import ConfigError, Route, load_dotenv, register_route, route_for, REGISTERS
 from .engines import EngineLoop
 from .engines.erie import ErieResult
 from .engines.katie import KatieError, KatieRecord
@@ -82,8 +88,21 @@ _LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
 # Largest request body read; a /chat or /ask body is a few hundred bytes.
 MAX_BODY_BYTES = 1_000_000
 
-# reply_fn(user_text, history, system_prompt, engine_context) -> reply
-ReplyFn = Callable[[str, list, str, str], str]
+# reply_fn(route, user_text, history, system_prompt, engine_context) -> reply
+ReplyFn = Callable[[Route, str, list, str, str], str]
+# resolve(register or None) -> Route; raises ConfigError
+Resolver = Callable[[str | None], Route]
+
+
+def default_resolve(register: str | None) -> Route:
+    """No register: the loop's own route (MODEL_PROVIDER / MODEL_NAME).
+    A register: its configured route (config.register_route)."""
+    if register is None:
+        return route_for(
+            os.environ.get("MODEL_PROVIDER", "meta"),
+            os.environ.get("MODEL_NAME", "").strip(),
+        )
+    return register_route(register)
 
 
 class ConnectorError(Exception):
@@ -163,6 +182,7 @@ class Connector:
     persona: Persona
     loop: EngineLoop
     reply_fn: ReplyFn
+    resolve: Resolver = default_resolve
     lock: threading.Lock = field(default_factory=threading.Lock)
 
     @property
@@ -275,7 +295,21 @@ class Connector:
                 f"{self.persona.name!r}",
                 booted_persona=self.persona.name,
             )
-        # register: pending. The loop has no register machinery.
+        register = body.get("register")
+        if register is not None and register not in REGISTERS:
+            raise ConnectorError(
+                400, f"register must be one of {', '.join(REGISTERS)}, got {register!r}"
+            )
+        # Resolve the route BEFORE the loop runs: an unconfigured
+        # register records nothing and never falls back to another.
+        try:
+            route = self.resolve(register)
+        except ConfigError as exc:
+            what = f"{register.capitalize()} is not configured" if register else "the model is not configured"
+            raise ConnectorError(
+                503, f"{what}: {exc}", register=register, missing_config=str(exc),
+            ) from None
+        voice = self.persona.voice_for(register)
         history = self.loop.resume_turns(CONNECTOR_CHANNEL_ID)
         ctx = self.loop.run(
             user_text=message,
@@ -286,9 +320,7 @@ class Connector:
             self_description=self.persona.description,
         )
         try:
-            reply = self.reply_fn(
-                message, history, self.persona.system_prompt, ctx.to_text()
-            )
+            reply = self.reply_fn(route, message, history, voice, ctx.to_text())
         except Exception as exc:  # the model call failed
             # The user turn is already recorded, as in the bot on a
             # ModelError. The detail goes to the log, not the reply:
@@ -309,6 +341,8 @@ class Connector:
         injected = [l for l in all_lessons if l["detail"] in lessons_in_prompt]
         return {
             "message": message,
+            # The provider + model that actually served this turn.
+            "served_by": route.public(),
             "known": True,
             "step": None,
             "total_steps": 0,
@@ -335,6 +369,22 @@ class Connector:
                     for r in (ctx.record, reply_record)
                 ],
             },
+        }
+
+    def models(self) -> dict:
+        """The live register -> provider/model map, from config."""
+        def one(register: str | None) -> dict:
+            try:
+                return self.resolve(register).public()
+            except ConfigError as exc:
+                return {"error": str(exc)}
+
+        voices = [name for name, _ in self.persona.register_prompts]
+        return {
+            "persona": self.persona.name,
+            "default": one(None),
+            "registers": {r: one(r) for r in REGISTERS},
+            "register_voices": voices,
         }
 
     # -- routing -----------------------------------------------------
@@ -372,6 +422,8 @@ class Connector:
                             400, "GET /chain needs ?kid=<number>&subject=<subject>"
                         )
                     return self.chain(kid_n, subject)
+                if path == "/models":
+                    return self.models()
                 if path == "/kidmap":
                     return self.kidmap()
                 if path == "/lessons":
@@ -490,36 +542,14 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
 
 
 def model_reply_fn() -> ReplyFn:
-    """The real model call, with the same env names and defaults as
-    config.load_config (the connector needs no DISCORD_TOKEN)."""
-    from .config import ConfigError
+    """The real model call: model.generate_reply on the turn's route."""
     from .model import generate_reply
 
-    provider = os.environ.get("MODEL_PROVIDER", "meta").strip().lower()
-    if provider == "openrouter":
-        model = os.environ.get("MODEL_NAME", "meta/muse-glimmer-30b").strip()
-        key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-        url = ""
-    elif provider == "meta":
-        model = os.environ.get("MODEL_NAME", "muse-spark-1.3-contributor").strip()
-        key = (
-            os.environ.get("META_MODEL_API_KEY", "").strip()
-            or os.environ.get("MODEL_API_KEY", "").strip()
-        )
-        url = os.environ.get(
-            "META_MODEL_API_URL", "https://api.meta.ai/v1/chat/completions"
-        ).strip()
-    else:
-        raise ConfigError(
-            f"MODEL_PROVIDER must be 'openrouter' or 'meta', got {provider!r}"
-        )
-    if not key:
-        raise ConfigError(f"no model API key set for MODEL_PROVIDER={provider}")
-
-    def reply(user_text: str, history: list, system_prompt: str, engine_context: str) -> str:
+    def reply(route: Route, user_text: str, history: list, system_prompt: str, engine_context: str) -> str:
         return asyncio.run(
             generate_reply(
-                provider=provider, model=model, api_key=key, meta_url=url,
+                provider=route.provider, model=route.model,
+                api_key=route.api_key, meta_url=route.url,
                 user_text=user_text, history=history,
                 system_prompt=system_prompt, engine_context=engine_context,
             )
@@ -531,16 +561,15 @@ def model_reply_fn() -> ReplyFn:
 def boot_connector(
     persona: Persona, data_dir: Path, reply_fn: ReplyFn,
     logger: logging.Logger | None = None,
+    resolve: Resolver = default_resolve,
 ) -> Connector:
     """Boot the loop as the bot does. Raises KatieError on a
     tampered record: fail closed, never serve it."""
     boot = boot_arche(persona, data_dir, logger or logging.getLogger("connector"))
-    return Connector(persona=persona, loop=boot.loop, reply_fn=reply_fn)
+    return Connector(persona=persona, loop=boot.loop, reply_fn=reply_fn, resolve=resolve)
 
 
 def main(argv: list[str] | None = None) -> int:
-    from .config import ConfigError
-
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     logger = logging.getLogger("connector")
     base = Path(__file__).resolve().parent.parent
@@ -565,11 +594,17 @@ def main(argv: list[str] | None = None) -> int:
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3
-    try:
-        connector.reply_fn = model_reply_fn()
-    except ConfigError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
+    connector.reply_fn = model_reply_fn()
+    if not persona.register_prompts:
+        # A persona without registers serves every turn on the loop's
+        # own route: it must be configured. Register routes are
+        # checked per turn and reported by GET /models.
+        try:
+            default_resolve(None)
+        except ConfigError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+    print(f"model map: {json.dumps(connector.models())}", flush=True)
     port = int(os.environ.get("CONNECTOR_PORT", str(DEFAULT_PORT)))
     server = ThreadingHTTPServer((BIND_HOST, port), make_handler(connector))
     print(
