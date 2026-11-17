@@ -294,8 +294,11 @@ class Connector:
             "engines": {
                 "arche": {"reply": reply},
                 "erie": ask_result(message, ctx.erie),
-                "elle": self._lesson(new_lessons[0]) if new_lessons else None,
-                "elle_promoted": None,
+                # The loop has no candidate stage: a derived lesson is in
+                # every later prompt at once, so it is reported as
+                # promoted on the turn that derived it, never as held.
+                "elle": None,
+                "elle_promoted": self._lesson(new_lessons[0]) if new_lessons else None,
                 "lessons_in_prompt": {
                     "subjects": [],
                     "injected": injected,

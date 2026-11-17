@@ -200,7 +200,8 @@ def test_lessons_mapping(served):
     _, base = served
     status, turn = call(base, "/chat", {"message": "I love thunderstorms at night"})
     assert status == 200
-    elle = turn["engines"]["elle"]
+    assert turn["engines"]["elle"] is None  # no candidate stage in the loop
+    elle = turn["engines"]["elle_promoted"]
     assert elle is not None and elle["detail"].endswith("loves thunderstorms at night")
     status, lessons = call(base, "/lessons")
     assert status == 200 and len(lessons) == 1
