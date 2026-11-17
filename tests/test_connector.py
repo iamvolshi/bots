@@ -303,6 +303,16 @@ def test_model_failure_is_a_502_and_keeps_the_user_turn(tmp_path):
     assert [r.role for r in records(c)] == ["user"]
 
 
+def test_rebound_host_and_huge_body_are_refused(served):
+    c, base = served
+    status, _, body = raw(base, "/entries", headers={"Host": "evil.example:8787"})
+    assert status == 403 and "host not allowed" in json.loads(body)["error"]
+    status, _, body = raw(base, "/chat", "POST", b"{}", {"Content-Length": str(conn.MAX_BODY_BYTES + 1)})
+    assert status == 413
+    assert records(c) == []
+    assert not conn.origin_allowed("http://127.0.0.1:5173\n")
+
+
 def test_connector_binds_loopback_only():
     assert conn.BIND_HOST == "127.0.0.1"
 

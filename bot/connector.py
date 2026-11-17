@@ -77,7 +77,10 @@ CONNECTOR_SPEAKER = "Audit UI"
 DEFAULT_PORT = 8787
 # The only address the connector listens on.
 BIND_HOST = "127.0.0.1"
-_LOOPBACK_ORIGIN = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$")
+_LOOPBACK_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d{1,5})?")
+_LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
+# Largest request body read; a /chat or /ask body is a few hundred bytes.
+MAX_BODY_BYTES = 1_000_000
 
 # reply_fn(user_text, history, system_prompt, engine_context) -> reply
 ReplyFn = Callable[[str, list, str, str], str]
@@ -398,7 +401,13 @@ def origin_allowed(origin: str | None) -> bool:
     """No Origin (not a browser page) or a loopback / listed one."""
     if origin is None:
         return True
-    return bool(_LOOPBACK_ORIGIN.match(origin)) or origin in allowed_origins()
+    return bool(_LOOPBACK_ORIGIN.fullmatch(origin)) or origin in allowed_origins()
+
+
+def host_allowed(host: str | None) -> bool:
+    """The Host header must name the loopback address (blocks a
+    DNS-rebound page, which sends its own name and no Origin)."""
+    return host is not None and bool(_LOOPBACK_HOST.fullmatch(host))
 
 
 def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
@@ -421,6 +430,9 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def _run(self, method: str) -> None:
+            if not host_allowed(self.headers.get("Host")):
+                self._send(403, {"error": "host not allowed: call the connector at 127.0.0.1 or localhost"})
+                return
             if not origin_allowed(self.headers.get("Origin")):
                 self._send(403, {"error": "origin not allowed: the connector serves loopback pages "
                                  "and CONNECTOR_ALLOW_ORIGINS only"})
@@ -433,6 +445,9 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
                     length = -1
                 if length < 0:
                     self._send(400, {"error": "bad Content-Length"})
+                    return
+                if length > MAX_BODY_BYTES:
+                    self._send(413, {"error": f"request body over {MAX_BODY_BYTES} bytes"})
                     return
                 raw = self.rfile.read(length) if length else b""
                 try:
@@ -458,7 +473,7 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
             self._run("POST")
 
         def do_OPTIONS(self) -> None:  # noqa: N802  (CORS preflight)
-            if not origin_allowed(self.headers.get("Origin")):
+            if not host_allowed(self.headers.get("Host")) or not origin_allowed(self.headers.get("Origin")):
                 self._send(403, {"error": "origin not allowed"})
                 return
             self.send_response(204)
