@@ -31,7 +31,7 @@ Limits, said plainly:
   (HTTP 409) with the booted one named.
 - Register (Frankenstein's book / movie) picks the MODEL from config
   (config.register_route: Movie -> MOVIE_PROVIDER/MOVIE_MODEL, default
-  the loop's own Spark route; Book -> BOOK_PROVIDER, mercury or subq,
+  meta Spark, independent of MODEL_PROVIDER; Book -> BOOK_PROVIDER, mercury or subq,
   no default) and the voice from the cartridge's register_prompts when
   it has them. Every /chat reply says which provider + model served
   it in served_by. A Book turn with no Book config is refused (503)
