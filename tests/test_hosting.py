@@ -92,7 +92,7 @@ def fake_reply(route, user_text, history, voice, engine_context):
 def serve(tmp_path, bound_to):
     persona = load_cartridge(REPO / "cartridges" / "frankenstein.json")
     route = Route(provider="stub", model="stub-model", api_key="secret-key-value", url="")
-    c = boot_connector(persona, tmp_path / persona.slug, fake_reply, resolve=lambda r: route)
+    c = boot_connector(persona, tmp_path / persona.slug, fake_reply, resolve=lambda mask, r: route)
     # Listen on loopback in tests; `bound_to` picks the Host rule the
     # handler applies, as main() passes the real bind address.
     server = conn.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c, bound_to))
@@ -123,7 +123,7 @@ def test_health_is_200_with_no_secrets(public):
     status, _, body = raw(base, "/health", headers={"Host": PUBLIC_HOST})
     data = json.loads(body)
     assert status == 200
-    assert data == {"ok": True, "persona": "frankenstein"}
+    assert data == {"ok": True, "personas": ["frankenstein"]}
     text = body.decode()
     assert "secret-key-value" not in text and "stub-model" not in text
     assert c.loop.katie.entries() == []
@@ -164,7 +164,7 @@ def test_other_browser_origin_at_public_host_is_refused(public):
 def test_no_origin_at_public_host_is_served(public):
     _c, base = public
     status, _, body = raw(base, "/models", headers={"Host": PUBLIC_HOST})
-    assert status == 200 and json.loads(body)["persona"] == "Frankenstein"
+    assert status == 200 and json.loads(body)["personas"] == ["Frankenstein"]
 
 
 def test_loopback_bind_still_refuses_a_public_host(tmp_path, env):

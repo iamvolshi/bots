@@ -16,11 +16,15 @@ pagination:
     GET  /belief-pool?at=<ms>   entries live at that moment
     GET  /chain?kid=&subject=   one subject's entries, record order
     GET  /kidmap                KID handle -> KID tag
-    GET  /models                the live register -> provider/model map
-    GET  /health                ok + the booted persona slug (hosting)
+    GET  /models                the live mask / register -> provider/model map
+    GET  /health                ok + the three mask slugs (hosting)
 
-Boots like the bot: CARTRIDGE picks the ONE persona, DATA_DIR is the
-base, the record is data/<slug>/. A tampered record refuses to boot
+One entity, three masks (bot/masks.py): the connector loads the
+Frankenstein, Elara and ARCHETRON cartridges and boots ONE loop on ONE
+shared data dir, DATA_DIR/entity. The mask is chosen per turn and picks
+only the voice and the model route; the record, ELLE's lessons and the
+history are shared. CARTRIDGE does not pick the connector's persona (the
+Discord bot still uses it). A tampered record refuses to boot
 (exit 3), as `python -m bot` does. Reads go through the loop's own
 parsing (KatieKernel._load_chain, KatieRecord.from_line); this file
 never reads the K-record itself. /chat runs EngineLoop.run ->
@@ -28,9 +32,12 @@ model.generate_reply with the cartridge system_prompt ->
 EngineLoop.record_reply. HTTP only: no Discord, no ambient, no tags.
 
 Limits, said plainly:
-- One booted persona. /chat with another persona name is refused
-  (HTTP 409) with the booted one named.
-- Register (Frankenstein's book / movie) picks the MODEL from config
+- /chat needs a persona: one of the three mask names (400 otherwise,
+  naming them). There is no 409: all three masks are booted.
+- Elara and ARCHETRON run on ELARA_PROVIDER/_MODEL and
+  ARCHETRON_PROVIDER/_MODEL. No default: an unconfigured mask's turn is
+  refused (503) before anything is recorded. A register for them is 400.
+- Register (Frankenstein's book / movie, required for Frankenstein) picks the MODEL from config
   (config.register_route: Movie -> MOVIE_PROVIDER/MOVIE_MODEL, default
   meta Spark, independent of MODEL_PROVIDER; Book -> BOOK_PROVIDER, mercury or subq,
   no default) and the voice from the cartridge's register_prompts when
@@ -72,13 +79,13 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .arche import boot_arche
-from .config import ConfigError, Route, load_dotenv, register_route, route_for, REGISTERS
+from .config import ConfigError, Route, load_dotenv, REGISTERS
 from .engines import EngineLoop
 from .engines.erie import ErieResult
 from .engines.katie import KatieError, KatieRecord
-from .persona import Persona, load_cartridge
+from .persona import Persona
 from . import hosting
+from . import masks as mask_seam
 
 # The seam's number for the one booted kernel (see the KID note above).
 CONNECTOR_KID = 1
@@ -92,19 +99,9 @@ MAX_BODY_BYTES = 1_000_000
 
 # reply_fn(route, user_text, history, system_prompt, engine_context) -> reply
 ReplyFn = Callable[[Route, str, list, str, str], str]
-# resolve(register or None) -> Route; raises ConfigError
-Resolver = Callable[[str | None], Route]
-
-
-def default_resolve(register: str | None) -> Route:
-    """No register: the loop's own route (MODEL_PROVIDER / MODEL_NAME).
-    A register: its configured route (config.register_route)."""
-    if register is None:
-        return route_for(
-            os.environ.get("MODEL_PROVIDER", "meta"),
-            os.environ.get("MODEL_NAME", "").strip(),
-        )
-    return register_route(register)
+# resolve(mask, register or None) -> Route; raises ConfigError
+Resolver = Callable[[Persona, str | None], Route]
+default_resolve: Resolver = mask_seam.mask_route
 
 
 class ConnectorError(Exception):
@@ -178,10 +175,10 @@ def ask_result(question: str, erie: ErieResult) -> dict:
 
 @dataclass
 class Connector:
-    """The eight calls, over one booted loop. Not thread-safe by
-    itself: the HTTP server holds `lock` around every call."""
+    """The calls, over one shared loop and three masks. Not thread-safe
+    by itself: the HTTP server holds `lock` around every call."""
 
-    persona: Persona
+    masks: tuple[Persona, ...]
     loop: EngineLoop
     reply_fn: ReplyFn
     resolve: Resolver = default_resolve
@@ -191,6 +188,26 @@ class Connector:
     def kid_tag(self) -> str:
         assert self.loop.katie.kid is not None
         return self.loop.katie.kid.tag
+
+    def mask(self, name: object) -> Persona:
+        """The mask named in a /chat body. 400 when missing or unknown."""
+        names = [m.name for m in self.masks]
+        if not isinstance(name, str) or not name.strip():
+            raise ConnectorError(
+                400, f"POST /chat needs a 'persona': one of {', '.join(names)}",
+                known_personas=names,
+            )
+        found = next((m for m in self.masks if m.name == name), None)
+        if found is None:
+            raise ConnectorError(
+                400, f"persona {name!r} is not a mask: the masks are {', '.join(names)}",
+                known_personas=names,
+            )
+        return found
+
+    @property
+    def slugs(self) -> list[str]:
+        return [m.slug for m in self.masks]
 
     # -- record reads ------------------------------------------------
 
@@ -214,12 +231,13 @@ class Connector:
         return {str(CONNECTOR_KID): self.kid_tag}
 
     def record(self, account_id: str) -> dict:
-        if account_id != self.persona.slug:
+        # One shared record: every mask's account reads the same one.
+        if account_id not in self.slugs:
             raise ConnectorError(
                 404,
                 f"no record for account {account_id!r}: this connector "
-                f"serves the record of {self.persona.slug!r}",
-                booted_account=self.persona.slug,
+                f"serves the shared record for {', '.join(self.slugs)}",
+                served_accounts=self.slugs,
             )
         fields: dict[str, list[dict]] = {}
         for r in self.loop.katie.entries():
@@ -289,37 +307,36 @@ class Connector:
         message = body.get("message")
         if not isinstance(message, str) or not message.strip():
             raise ConnectorError(400, "POST /chat needs a non-empty string 'message'")
-        persona = body.get("persona")
-        if persona is not None and persona != self.persona.name:
-            raise ConnectorError(
-                409,
-                f"persona {persona!r} is not booted: this connector serves "
-                f"{self.persona.name!r}",
-                booted_persona=self.persona.name,
-            )
+        mask = self.mask(body.get("persona"))
         register = body.get("register")
-        if register is not None and register not in REGISTERS:
+        if mask.register_prompts:
+            if register not in REGISTERS:
+                raise ConnectorError(
+                    400, f"{mask.name} needs register {' or '.join(REGISTERS)}, got {register!r}"
+                )
+        elif register is not None:
             raise ConnectorError(
-                400, f"register must be one of {', '.join(REGISTERS)}, got {register!r}"
+                400, f"register is {', '.join(m.name for m in self.masks if m.register_prompts)} only; "
+                f"{mask.name} has none"
             )
-        # Resolve the route BEFORE the loop runs: an unconfigured
-        # register records nothing and never falls back to another.
+        # Resolve the route BEFORE the loop runs: an unconfigured mask
+        # or register records nothing and never falls back to another.
         try:
-            route = self.resolve(register)
+            route = self.resolve(mask, register)
         except ConfigError as exc:
-            what = f"{register.capitalize()} is not configured" if register else "the model is not configured"
+            what = f"{register.capitalize()} is not configured" if register else f"{mask.name} is not configured"
             raise ConnectorError(
-                503, f"{what}: {exc}", register=register, missing_config=str(exc),
+                503, f"{what}: {exc}", persona=mask.name, register=register, missing_config=str(exc),
             ) from None
-        voice = self.persona.voice_for(register)
+        voice = mask.voice_for(register)
         history = self.loop.resume_turns(CONNECTOR_CHANNEL_ID)
         ctx = self.loop.run(
             user_text=message,
             channel_id=CONNECTOR_CHANNEL_ID,
             trigger="connector",
             author_name=CONNECTOR_SPEAKER,
-            self_name=self.persona.name,
-            self_description=self.persona.description,
+            self_name=mask.name,
+            self_description=mask.description,
         )
         try:
             reply = self.reply_fn(route, message, history, voice, ctx.to_text())
@@ -332,11 +349,11 @@ class Connector:
                 502, "model call failed (see the connector log); "
                 "the message was recorded, no reply was"
             ) from exc
-        reply = reply[: self.persona.max_reply_chars]
+        reply = reply[: mask.max_reply_chars]
         lessons_in_prompt = list(ctx.lessons)
         new_lessons = self.loop.record_reply(
             channel_id=CONNECTOR_CHANNEL_ID, reply=reply, ctx=ctx,
-            author_name=self.persona.name,
+            author_name=mask.name,
         )
         reply_record = self.loop.katie.entries()[-1]
         all_lessons = self.lessons()
@@ -374,19 +391,29 @@ class Connector:
         }
 
     def models(self) -> dict:
-        """The live register -> provider/model map, from config."""
-        def one(register: str | None) -> dict:
+        """The live mask / register -> provider/model map, from config.
+        `registers` and `register_voices` are the register mask's
+        (Frankenstein); `persona_routes` are the other masks'."""
+        def safe(fn) -> dict:
             try:
-                return self.resolve(register).public()
+                return fn().public()
             except ConfigError as exc:
                 return {"error": str(exc)}
 
-        voices = [name for name, _ in self.persona.register_prompts]
+        reg_mask = next((m for m in self.masks if m.register_prompts), None)
         return {
-            "persona": self.persona.name,
-            "default": one(None),
-            "registers": {r: one(r) for r in REGISTERS},
-            "register_voices": voices,
+            "persona": "entity",
+            "personas": [m.name for m in self.masks],
+            "default": safe(mask_seam.loop_default_route),
+            "registers": {
+                r: safe(lambda r=r: self.resolve(reg_mask, r)) if reg_mask else {"error": "no register mask"}
+                for r in REGISTERS
+            },
+            "register_voices": [name for name, _ in reg_mask.register_prompts] if reg_mask else [],
+            "persona_routes": {
+                m.name: safe(lambda m=m: self.resolve(m, None))
+                for m in self.masks if not m.register_prompts
+            },
         }
 
     # -- routing -----------------------------------------------------
@@ -399,7 +426,7 @@ class Connector:
         if method == "GET" and path == "/health":
             # Outside the lock: a health check must answer during a
             # model call. No secrets, no model names, no record data.
-            return {"ok": True, "persona": self.persona.slug}
+            return {"ok": True, "personas": self.slugs}
         query = parse_qs(parts.query)
         with self.lock:
             if method == "GET":
@@ -563,14 +590,22 @@ def model_reply_fn() -> ReplyFn:
 
 
 def boot_connector(
-    persona: Persona, data_dir: Path, reply_fn: ReplyFn,
+    masks: Persona | tuple[Persona, ...] | list[Persona], data_dir: Path, reply_fn: ReplyFn,
     logger: logging.Logger | None = None,
     resolve: Resolver = default_resolve,
 ) -> Connector:
-    """Boot the loop as the bot does. Raises KatieError on a
-    tampered record: fail closed, never serve it."""
-    boot = boot_arche(persona, data_dir, logger or logging.getLogger("connector"))
-    return Connector(persona=persona, loop=boot.loop, reply_fn=reply_fn, resolve=resolve)
+    """Boot ONE loop on `data_dir` for all `masks`. The loop holds no
+    voice. Raises KatieError on a tampered record: fail closed."""
+    masks = (masks,) if isinstance(masks, Persona) else tuple(masks)
+    log = logger or logging.getLogger("connector")
+    loop = EngineLoop(data_dir=data_dir)
+    resume = loop.boot()
+    log.info(
+        "entity boot: masks=%s kid=%s turns=%d lessons=%d chain=%s",
+        ",".join(m.name for m in masks), resume.kid, resume.turns_total,
+        len(resume.lessons), resume.chain_detail,
+    )
+    return Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -578,15 +613,13 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger("connector")
     base = Path(__file__).resolve().parent.parent
     load_dotenv(base / ".env")
-    cartridge = Path(os.environ.get("CARTRIDGE", "cartridges/archetron.json"))
-    if not cartridge.is_absolute():
-        cartridge = base / cartridge
+    # All three masks; CARTRIDGE is not read here (the Discord bot uses it).
     try:
-        persona = load_cartridge(cartridge)
+        masks = mask_seam.load_masks(base / "cartridges")
     except (OSError, ValueError) as exc:
         print(f"cartridge error: {exc}", file=sys.stderr)
         return 2
-    data_dir = Path(os.environ.get("DATA_DIR", "data")) / persona.slug
+    data_dir = Path(os.environ.get("DATA_DIR", "data")) / mask_seam.ENTITY_DIR
 
     def no_model(*_args: object) -> str:
         raise RuntimeError("model not configured")
@@ -594,26 +627,18 @@ def main(argv: list[str] | None = None) -> int:
     # The record is checked first: a tampered record exits 3 before
     # anything else is set up.
     try:
-        connector = boot_connector(persona, data_dir, no_model, logger)
+        connector = boot_connector(masks, data_dir, no_model, logger)
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3
     connector.reply_fn = model_reply_fn()
-    if not persona.register_prompts:
-        # A persona without registers serves every turn on the loop's
-        # own route: it must be configured. Register routes are
-        # checked per turn and reported by GET /models.
-        try:
-            default_resolve(None)
-        except ConfigError as exc:
-            print(str(exc), file=sys.stderr)
-            return 2
     model_map = connector.models()
     print(f"model map: {json.dumps(model_map)}", flush=True)
-    if persona.register_prompts:
-        for name, route in model_map["registers"].items():
-            if "error" in route:
-                print(f"warning: {name} is not configured: {route['error']}", file=sys.stderr, flush=True)
+    # An unconfigured mask or register is a warning, never a boot failure:
+    # its turns answer 503 naming the missing setting.
+    for name, route in {**model_map["registers"], **model_map["persona_routes"]}.items():
+        if "error" in route:
+            print(f"warning: {name} is not configured: {route['error']}", file=sys.stderr, flush=True)
     host = hosting.bind_host()
     try:
         port = hosting.bind_port()
@@ -622,7 +647,8 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     server = ThreadingHTTPServer((host, port), make_handler(connector, host))
     print(
-        f"connector serving persona={persona.name} account={persona.slug} "
+        f"connector serving masks={','.join(m.name for m in masks)} "
+        f"accounts={','.join(connector.slugs)} (one shared entity) "
         f"kid={CONNECTOR_KID}:{connector.kid_tag} data={data_dir} "
         f"at {hosting.display_url(host, server.server_address[1])}",
         flush=True,

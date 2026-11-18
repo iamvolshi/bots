@@ -66,7 +66,7 @@ option, Darren's call.
 Matched for `GET` only (Render's health check uses GET; there is no
 `do_HEAD`, so a HEAD gets the server's 501, not a hang).
 
-`GET /health` -> `200 {"ok": true, "persona": "<booted slug>"}`. No secrets,
+`GET /health` -> `200 {"ok": true, "personas": ["frankenstein", "elara", "archetron"]}` (since the shared-entity round; it named one booted slug before). No secrets,
 no model names, no record data. It answers outside the call lock, so a
 health check is not held up by a running model call.
 
@@ -78,7 +78,7 @@ health check is not held up by a running model call.
 | buildCommand | `pip install -r requirements.txt` |
 | startCommand | `python -m bot.connector` |
 | healthCheckPath | `/health` |
-| `CARTRIDGE` | `cartridges/frankenstein.json` |
+| `CARTRIDGE` | removed in the shared-entity round: the connector loads all three masks |
 | `CONNECTOR_HOST` | `0.0.0.0` |
 | `CONNECTOR_ALLOW_ORIGINS` | `https://hackenstein.netlify.app` |
 | `META_MODEL_API_KEY`, `INCEPTION_API_KEY`, `SUBQ_API_KEY` | `sync: false`, no value |
@@ -98,7 +98,7 @@ verification; a 3.14 suite run is unverified. The connector itself never
 imports discord, so the Render service is unaffected either way.
 No new dependencies.
 
-Record: the instance's own data dir (`data/frankenstein/`), which resets
+Record: the instance's own data dir (`data/entity/` since the shared-entity round), which resets
 when the free instance restarts. Known free-tier trade.
 
 ## Verification

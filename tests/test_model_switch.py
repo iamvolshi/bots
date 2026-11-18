@@ -325,7 +325,7 @@ def test_models_status_is_the_live_map(frank, env):
     _c, base, _seen, _p = frank
     st, status = call(base, "/models")
     assert st == 200
-    assert status["persona"] == "Frankenstein"
+    assert status["persona"] == "entity"
     assert status["registers"]["movie"] == {"provider": "meta", "model": "muse-spark-1.3-contributor"}
     assert status["registers"]["book"] == {"provider": "mercury", "model": "mercury-3"}
     assert status["register_voices"] == ["movie", "book"]
@@ -337,6 +337,7 @@ def test_models_status_is_the_live_map(frank, env):
 
 def test_bad_register_and_persona_rule_unchanged(frank):
     _c, base, _seen, _p = frank
-    assert call(base, "/chat", {"message": "hi", "register": "radio"})[0] == 400
+    assert call(base, "/chat", {"message": "hi", "persona": "Frankenstein", "register": "radio"})[0] == 400
+    assert call(base, "/chat", {"message": "hi", "persona": "Frankenstein"})[0] == 400  # register required
     st, body = call(base, "/chat", {"message": "hi", "persona": "ARCHETRON", "register": "book"})
-    assert st == 409 and body["booted_persona"] == "Frankenstein"
+    assert st == 400 and body["known_personas"] == ["Frankenstein"]  # not a mask on this connector

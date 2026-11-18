@@ -1,7 +1,15 @@
 # Render Blueprint: the Audit UI connector (bot/connector.py) as a web
-# service. Secrets are placeholders (sync: false): set their values in the
-# Render dashboard, never here. Book has no default: set BOOK_PROVIDER
-# (mercury or subq) and, for SubQ, SUBQ_MODEL in the dashboard.
+# service. It serves all three masks (Frankenstein, Elara, ARCHETRON) on one
+# shared entity; CARTRIDGE is not used by the connector.
+#
+# Secrets are placeholders (sync: false): set their values in the Render
+# dashboard, never here. Routes are dashboard-managed too, with no defaults
+# in this file:
+#   MOVIE_PROVIDER / MOVIE_MODEL          Frankenstein, Movie (default meta Spark)
+#   BOOK_PROVIDER / BOOK_MODEL            Frankenstein, Book (mercury or subq; no default)
+#   ELARA_PROVIDER / ELARA_MODEL          Elara (no default)
+#   ARCHETRON_PROVIDER / ARCHETRON_MODEL  ARCHETRON (no default)
+#   SUBQ_MODEL, NVIDIA_MODEL, MODEL_*     provider model ids, from each console
 services:
   - type: web
     name: hackenstein-connector
@@ -11,8 +19,6 @@ services:
     startCommand: python -m bot.connector
     healthCheckPath: /health
     envVars:
-      - key: CARTRIDGE
-        value: cartridges/frankenstein.json
       - key: CONNECTOR_HOST
         value: 0.0.0.0
       - key: CONNECTOR_ALLOW_ORIGINS
@@ -22,4 +28,8 @@ services:
       - key: INCEPTION_API_KEY
         sync: false
       - key: SUBQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: NVIDIA_API_KEY
         sync: false

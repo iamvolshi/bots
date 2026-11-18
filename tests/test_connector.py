@@ -37,7 +37,7 @@ from bot.config import ConfigError, Route
 FAKE_ROUTE = Route(provider="stub", model="stub-model", api_key="k", url="")
 
 
-def fake_resolve(register):
+def fake_resolve(mask, register):
     return FAKE_ROUTE
 
 
@@ -111,25 +111,27 @@ def test_chat_shape_and_records_two_turns(served):
     assert [r.role for r in recs] == ["user", "assistant"]
 
 
-def test_chat_without_persona_serves_booted(served):
-    _, base = served
-    status, turn = call(base, "/chat", {"message": "hi"})
-    assert status == 200 and turn["engines"]["arche"]["reply"] == "heard: hi"
-
-
-def test_chat_other_persona_is_refused_naming_booted(served):
+def test_chat_without_persona_is_400(served):
     c, base = served
-    status, body = call(base, "/chat", {"message": "hi", "persona": "Elara"})
-    assert status == 409
-    assert body["booted_persona"] == "ARCHETRON"
-    assert "ARCHETRON" in body["error"] and "Elara" in body["error"]
+    status, body = call(base, "/chat", {"message": "hi"})
+    assert status == 400 and body["known_personas"] == ["ARCHETRON"]
+    assert records(c) == []
+
+
+def test_chat_unknown_persona_is_refused_naming_the_masks(served):
+    c, base = served
+    status, body = call(base, "/chat", {"message": "hi", "persona": "Nobody"})
+    assert status == 400
+    assert body["known_personas"] == ["ARCHETRON"]
+    assert "Nobody" in body["error"] and "ARCHETRON" in body["error"]
     assert records(c) == []  # nothing recorded for a refused turn
 
 
-def test_chat_register_is_accepted_and_not_acted_on(served):
-    _, base = served
-    status, turn = call(base, "/chat", {"message": "hi", "persona": "ARCHETRON", "register": "book"})
-    assert status == 200 and turn["engines"]["arche"]["reply"] == "heard: hi"
+def test_chat_register_for_a_mask_without_registers_is_400(served):
+    c, base = served
+    status, body = call(base, "/chat", {"message": "hi", "persona": "ARCHETRON", "register": "book"})
+    assert status == 400 and "ARCHETRON has none" in body["error"]
+    assert records(c) == []
 
 
 def test_chat_bad_body(served):
@@ -140,8 +142,8 @@ def test_chat_bad_body(served):
 
 def test_entries_match_the_loops_own_parse(served):
     c, base = served
-    call(base, "/chat", {"message": "first"})
-    call(base, "/chat", {"message": "second"})
+    call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
+    call(base, "/chat", {"message": "second", "persona": "ARCHETRON"})
     status, entries = call(base, "/entries")
     assert status == 200
     recs = records(c)
@@ -153,7 +155,7 @@ def test_entries_match_the_loops_own_parse(served):
 
 def test_belief_pool_rule(served):
     c, base = served
-    call(base, "/chat", {"message": "first"})
+    call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
     recs = records(c)
     start_ms = recs[0].tek_t * 1000
     assert call(base, f"/belief-pool?at={start_ms - 1}")[1] == []
@@ -179,7 +181,7 @@ def test_is_live_at_bounds():
 
 def test_chain_and_kidmap(served):
     c, base = served
-    call(base, "/chat", {"message": "first"})
+    call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
     status, kidmap = call(base, "/kidmap")
     assert status == 200
     assert kidmap == {str(CONNECTOR_KID): c.loop.katie.kid.tag}
@@ -196,18 +198,18 @@ def test_chain_and_kidmap(served):
 
 def test_record_by_booted_account(served):
     c, base = served
-    call(base, "/chat", {"message": "first"})
+    call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
     status, rec = call(base, "/record/archetron")
     assert status == 200
     assert rec["account_id"] == "archetron"
     assert [e["id"] for e in rec["fields"]["turn"]] == [r.event_id for r in records(c)]
     status, body = call(base, "/record/someone")
-    assert status == 404 and body["booted_account"] == "archetron"
+    assert status == 404 and body["served_accounts"] == ["archetron"]
 
 
 def test_lessons_mapping(served):
     _, base = served
-    status, turn = call(base, "/chat", {"message": "I love thunderstorms at night"})
+    status, turn = call(base, "/chat", {"message": "I love thunderstorms at night", "persona": "ARCHETRON"})
     assert status == 200
     assert turn["engines"]["elle"] is None  # no candidate stage in the loop
     elle = turn["engines"]["elle_promoted"]
@@ -222,13 +224,13 @@ def test_lessons_mapping(served):
     assert lesson["subject"] is None
     assert lesson["status"] == "promoted"
     # The next turn carries it in its prompt: injected.
-    status, turn2 = call(base, "/chat", {"message": "and now?"})
+    status, turn2 = call(base, "/chat", {"message": "and now?", "persona": "ARCHETRON"})
     assert turn2["engines"]["lessons_in_prompt"]["injected"] == [lesson]
 
 
 def test_ask_found_and_not_found(served):
     _, base = served
-    call(base, "/chat", {"message": "the lighthouse keeper sings"})
+    call(base, "/chat", {"message": "the lighthouse keeper sings", "persona": "ARCHETRON"})
     status, found = call(base, "/ask", {"question": "who is the lighthouse keeper"})
     assert status == 200 and found["state"] == "found"
     assert found["provenance"] and "K-record day" in found["provenance"][0]["source"]
@@ -302,7 +304,7 @@ def test_model_failure_is_a_502_and_keeps_the_user_turn(tmp_path):
     server = conn.ThreadingHTTPServer(("127.0.0.1", 0), make_handler(c))
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        status, body = call(f"http://127.0.0.1:{server.server_address[1]}", "/chat", {"message": "hi"})
+        status, body = call(f"http://127.0.0.1:{server.server_address[1]}", "/chat", {"message": "hi", "persona": "ARCHETRON"})
     finally:
         server.shutdown()
         server.server_close()
@@ -331,7 +333,7 @@ def test_connector_binds_loopback_by_default():
 
 def test_entry_mapping_fields(served):
     c, base = served
-    call(base, "/chat", {"message": "first"})
+    call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
     rec = records(c)[0]
     entry = map_entry(rec)
     assert entry["id"] == rec.event_id
@@ -363,9 +365,9 @@ def test_evidence_join_and_empty():
 
 def _tampered_dir(tmp_path):
     persona = load_cartridge(REPO / "cartridges" / "archetron.json")
-    data_dir = tmp_path / persona.slug
+    data_dir = tmp_path / conn.mask_seam.ENTITY_DIR  # the connector's shared dir
     c = boot_connector(persona, data_dir, fake_reply, resolve=fake_resolve)
-    c.handle("POST", "/chat", {"message": "an honest line"})
+    c.handle("POST", "/chat", {"message": "an honest line", "persona": "ARCHETRON"})
     path = c.loop.katie.record_path
     lines = path.read_text(encoding="utf-8").splitlines()
     row = json.loads(lines[0])
@@ -383,8 +385,7 @@ def test_tampered_record_refuses_to_boot(tmp_path):
 
 def test_main_exits_3_on_tampered_record(tmp_path, monkeypatch):
     _persona, data_dir = _tampered_dir(tmp_path)
-    monkeypatch.setenv("CARTRIDGE", str(REPO / "cartridges" / "archetron.json"))
-    monkeypatch.setenv("DATA_DIR", str(data_dir.parent))
+    monkeypatch.setenv("DATA_DIR", str(data_dir.parent))  # main boots DATA_DIR/entity
     # The repo .env must not leak into the environment of later tests.
     monkeypatch.setattr(conn, "load_dotenv", lambda _path: None)
     assert conn.main([]) == 3
