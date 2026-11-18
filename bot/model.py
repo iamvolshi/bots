@@ -146,7 +146,9 @@ async def generate_reply(
         # answer. They get the larger budget, and so does NVIDIA's
         # reasoning-capable Nemotron (added 2026-11-18).
         "max_tokens": 4000 if provider in ("meta", "mercury", "nvidia") else DEFAULT_MAX_TOKENS,
-        "temperature": 0.7,
+        # SubQ Savant accepts only temperature 1: 0.7 got a live HTTP 400
+        # "'temperature' must be 1." (Elara, Render, 2026-11-18).
+        "temperature": 1 if provider == "subq" else 0.7,
     }
     if provider == "meta":
         # Spark is a reasoning model: "minimal" keeps a short Discord
