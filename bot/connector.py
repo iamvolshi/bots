@@ -604,7 +604,12 @@ def main(argv: list[str] | None = None) -> int:
         except ConfigError as exc:
             print(str(exc), file=sys.stderr)
             return 2
-    print(f"model map: {json.dumps(connector.models())}", flush=True)
+    model_map = connector.models()
+    print(f"model map: {json.dumps(model_map)}", flush=True)
+    if persona.register_prompts:
+        for name, route in model_map["registers"].items():
+            if "error" in route:
+                print(f"warning: {name} is not configured: {route['error']}", file=sys.stderr, flush=True)
     port = int(os.environ.get("CONNECTOR_PORT", str(DEFAULT_PORT)))
     server = ThreadingHTTPServer((BIND_HOST, port), make_handler(connector))
     print(

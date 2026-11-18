@@ -133,7 +133,7 @@ def route_for(provider: str, model: str = "") -> Route:
                 "SUBQ_MODEL not set (the SubQ chat model id comes from "
                 "the SubQ console; none is guessed)"
             )
-        if model in DECISION_ONLY_MODELS:
+        if model.lower() in DECISION_ONLY_MODELS:
             raise ConfigError(
                 f"SUBQ_MODEL {model!r} is a decision model (probabilities, "
                 "no text) and can never be a voice"
@@ -160,9 +160,9 @@ def route_for(provider: str, model: str = "") -> Route:
 # Register -> route (Frankenstein's Book / Movie switch). Config, not
 # code: read from the env when the connector boots, so a .env edit and
 # a connector restart flips it, with no rebuild.
-#   MOVIE_PROVIDER / MOVIE_MODEL  default: the loop's own route
-#                                 (MODEL_PROVIDER / MODEL_NAME, i.e. meta
-#                                 Spark contributor).
+#   MOVIE_PROVIDER / MOVIE_MODEL  default: meta, Spark contributor
+#                                 (Movie is Spark by the order; it does
+#                                 not follow MODEL_PROVIDER).
 #   BOOK_PROVIDER                 mercury or subq. NO DEFAULT.
 #   BOOK_MODEL                    optional; else the provider's own
 #                                 model setting (MERCURY_MODEL / SUBQ_MODEL).
@@ -174,8 +174,7 @@ def register_route(register: str) -> Route:
     """The route one register position points at. ConfigError names
     the missing setting; there is no fallback to the other register."""
     if register == "movie":
-        provider = _env("MOVIE_PROVIDER") or _env("MODEL_PROVIDER") or "meta"
-        return route_for(provider, _env("MOVIE_MODEL") or _env("MODEL_NAME"))
+        return route_for(_env("MOVIE_PROVIDER") or "meta", _env("MOVIE_MODEL"))
     if register == "book":
         provider = _env("BOOK_PROVIDER").lower()
         if not provider:

@@ -174,9 +174,10 @@ def test_subq_model_is_never_guessed_and_snap_is_never_a_voice(env):
     env.setenv("SUBQ_API_KEY", "k")
     with pytest.raises(ConfigError, match="SUBQ_MODEL not set"):
         route_for("subq")
-    env.setenv("SUBQ_MODEL", "subq-snap-preview")
-    with pytest.raises(ConfigError, match="decision model"):
-        route_for("subq")
+    for snap in ("subq-snap-preview", " SUBQ-Snap-Preview "):
+        env.setenv("SUBQ_MODEL", snap)
+        with pytest.raises(ConfigError, match="decision model"):
+            route_for("subq")
 
 
 def test_keys_never_show(env):
@@ -201,8 +202,10 @@ def test_bot_config_accepts_the_new_providers(env, tmp_path):
 def test_movie_defaults_to_the_loops_spark_route(env):
     env.setenv("META_MODEL_API_KEY", "k")
     assert register_route("movie").public() == {"provider": "meta", "model": "muse-spark-1.3-contributor"}
-    env.setenv("MOVIE_PROVIDER", "mercury")
+    env.setenv("MODEL_PROVIDER", "mercury")  # the bot's route does not move Movie
     env.setenv("INCEPTION_API_KEY", "k")
+    assert register_route("movie").provider == "meta"
+    env.setenv("MOVIE_PROVIDER", "mercury")
     assert register_route("movie").provider == "mercury"
 
 
