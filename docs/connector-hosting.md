@@ -66,7 +66,6 @@ option, Darren's call.
 Matched for `GET` only (Render's health check uses GET; there is no
 `do_HEAD`, so a HEAD gets the server's 501, not a hang).
 
-
 `GET /health` -> `200 {"ok": true, "persona": "<booted slug>"}`. No secrets,
 no model names, no record data. It answers outside the call lock, so a
 health check is not held up by a running model call.
