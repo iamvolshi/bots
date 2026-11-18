@@ -12,7 +12,7 @@ is untouched. No Render resource was created by the builder.
 
 | File | Change |
 |---|---|
-| `bot/hosting.py` (new, 70 lines) | the hosting seam: `bind_host()`, `bind_port()`, `host_allowed(host, bound_to)`, `display_url()` |
+| `bot/hosting.py` (new, 66 lines) | the hosting seam: `bind_host()`, `bind_port()`, `host_allowed(host, bound_to)`, `display_url()` |
 | `bot/connector.py` | uses the seam; `GET /health`; the startup log prints the real bind address; docstring says loopback by default, public by opt-in |
 | `render.yaml` (new) | the Render Blueprint for the web service |
 | `.python-version` (new) | `3.14`, read by Render |
@@ -55,7 +55,17 @@ with an Origin is served only for loopback pages or
 including a POST with no preflight. A request with no Origin (curl,
 scripts) is served.
 
+Known exposure, by the order's design: anyone with the public URL can call
+`POST /chat` and `POST /ask` from a script (no Origin) and spend model
+credits. The order asks for a public app with no auth and no-Origin requests
+served, so this is not closed here. A rate limit or a token is a later
+option, Darren's call.
+
 ## `/health`
+
+Matched for `GET` only (Render's health check uses GET; there is no
+`do_HEAD`, so a HEAD gets the server's 501, not a hang).
+
 
 `GET /health` -> `200 {"ok": true, "persona": "<booted slug>"}`. No secrets,
 no model names, no record data. It answers outside the call lock, so a
@@ -79,7 +89,10 @@ sets them when he picks) and `SUBQ_MODEL` (the id comes from the SubQ
 console). With no Book config the service boots, warns once in the log,
 reports Book's config error in `/models`, and answers a Book turn with 503.
 
-Python: `.python-version` = `3.14`. `requirements.txt` says 3.11+; 3.14 is
+Python: `.python-version` = `3.14`. Render's Python page says this file
+may omit the patch version (Render then uses the latest 3.14.x); only the
+`PYTHON_VERSION` env var needs a full `X.Y.Z`, so the pin is kept in one
+place, the file. `requirements.txt` says 3.11+; 3.14 is
 what the suite runs on here (3.14.6) and Render's current default line
 (3.14.10, per render.com/docs/python-version). No new dependencies.
 
