@@ -13,6 +13,6 @@
     "volvabard",
     "general"
   ],
-  "model_provider": "meta",
-  "model_name": "muse-spark-1.3-contributor"
+  "model_provider": "subq",
+  "model_name": "subq-savant-1.4"
 }

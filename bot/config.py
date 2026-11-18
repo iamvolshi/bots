@@ -83,11 +83,15 @@ class ConfigError(Exception):
 #   mercury     INCEPTION_API_KEY, MERCURY_MODEL default mercury-3,
 #               INCEPTION_BASE_URL default https://api.inceptionlabs.ai/v1
 #               (shape from volshi-ai/trifecta service/mercury_client.py)
+#   nvidia      NVIDIA_API_KEY, NVIDIA_MODEL (REQUIRED: the model id
+#               comes from build.nvidia.com, none is guessed),
+#               NVIDIA_BASE_URL default https://integrate.api.nvidia.com/v1
 
-PROVIDERS = ("meta", "openrouter", "subq", "mercury")
+PROVIDERS = ("meta", "openrouter", "subq", "mercury", "nvidia")
 META_DEFAULT_URL = "https://api.meta.ai/v1/chat/completions"
 SUBQ_DEFAULT_BASE = "https://api.subq.ai/v1"
 INCEPTION_DEFAULT_BASE = "https://api.inceptionlabs.ai/v1"
+NVIDIA_DEFAULT_BASE = "https://integrate.api.nvidia.com/v1"
 # SubQ Snap answers with probabilities, no text: a decision model,
 # never a voice.
 DECISION_ONLY_MODELS = frozenset({"subq-snap-preview"})
@@ -148,6 +152,17 @@ def route_for(provider: str, model: str = "") -> Route:
         key = _env("INCEPTION_API_KEY")
         url = (_env("INCEPTION_BASE_URL") or INCEPTION_DEFAULT_BASE).rstrip("/") + "/chat/completions"
         hint = " (provider mercury)"
+    elif provider == "nvidia":
+        model = model or _env("NVIDIA_MODEL")
+        if not model:
+            raise ConfigError(
+                "NVIDIA_MODEL not set (the model id comes from "
+                "build.nvidia.com; none is guessed)"
+            )
+        key_name = "NVIDIA_API_KEY"
+        key = _env("NVIDIA_API_KEY")
+        url = (_env("NVIDIA_BASE_URL") or NVIDIA_DEFAULT_BASE).rstrip("/") + "/chat/completions"
+        hint = " (provider nvidia)"
     else:
         raise ConfigError(
             f"MODEL_PROVIDER must be one of {', '.join(PROVIDERS)}, got {provider!r}"

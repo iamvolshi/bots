@@ -1,4 +1,9 @@
-"""Model client for the VOLSHi bots. One interface, four providers.
+"""Model client for the VOLSHi bots. One interface, five providers.
+
+Added 2026-11-18 for ARCHETRON: `nvidia` (NVIDIA build.nvidia.com,
+OpenAI-compatible, https://integrate.api.nvidia.com/v1/chat/completions,
+Bearer NVIDIA_API_KEY; model id from NVIDIA_MODEL, never guessed). No
+`reasoning_effort`; max_tokens 4000, as for the other reasoning models.
 
 Added 2026-11-17 for the Book/Movie switch: `subq` (SubQ,
 OpenAI-compatible, https://api.subq.ai/v1/chat/completions, Bearer
@@ -44,6 +49,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 META_URL = "https://api.meta.ai/v1/chat/completions"
 SUBQ_URL = "https://api.subq.ai/v1/chat/completions"
 MERCURY_URL = "https://api.inceptionlabs.ai/v1/chat/completions"
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 DEFAULT_MAX_TOKENS = 300
 
 
@@ -105,6 +111,14 @@ async def generate_reply(
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
+    elif provider == "nvidia":
+        # NVIDIA (build.nvidia.com): OpenAI-compatible, Bearer
+        # NVIDIA_API_KEY. No provider-specific params.
+        url = meta_url or NVIDIA_URL
+        headers = {
+            "Authorization": f"Bearer {api_key}",
+            "Content-Type": "application/json",
+        }
     else:
         raise ModelError(f"unknown MODEL_PROVIDER {provider!r}")
 
@@ -129,8 +143,9 @@ async def generate_reply(
         # Spark and Mercury 3 are reasoning models: reasoning tokens
         # bill inside max_tokens (Mercury spent 150-420 of them on one
         # short Book reply, 2026-11-17), so a 300 cap can leave an empty
-        # answer. Both get the larger budget.
-        "max_tokens": 4000 if provider in ("meta", "mercury") else DEFAULT_MAX_TOKENS,
+        # answer. They get the larger budget, and so does NVIDIA's
+        # reasoning-capable Nemotron (added 2026-11-18).
+        "max_tokens": 4000 if provider in ("meta", "mercury", "nvidia") else DEFAULT_MAX_TOKENS,
         "temperature": 0.7,
     }
     if provider == "meta":

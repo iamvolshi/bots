@@ -69,8 +69,9 @@ def test_cartridge_loads_elara_verbatim_voice():
     persona = load_cartridge(ELARA_CARTRIDGE)
     assert persona.name == "Elara"
     assert persona.command == "!elara"
-    assert persona.model_provider == "meta"
-    assert persona.model_name == "muse-spark-1.3-contributor"
+    # Documentation truth only (env drives the turn): Elara runs on SubQ.
+    assert persona.model_provider == "subq"
+    assert persona.model_name == "subq-savant-1.4"
     assert "Not an assistant. A singer and a character." in persona.system_prompt
     assert "paper, grin, consequence, skin, coat" in persona.system_prompt
     assert "I don't sing live here. Suno is where I sing." in persona.help_text
