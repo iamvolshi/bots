@@ -1,6 +1,7 @@
 """Model client for the VOLSHi bots. One interface, five providers.
 
-Added 2026-11-18 for ARCHETRON: `nvidia` (NVIDIA build.nvidia.com,
+Added 2026-11-18, socket only (for ARCHETRON; its cartridge waits on
+the Bolt model id): `nvidia` (NVIDIA build.nvidia.com,
 OpenAI-compatible, https://integrate.api.nvidia.com/v1/chat/completions,
 Bearer NVIDIA_API_KEY; model id from NVIDIA_MODEL, never guessed). No
 `reasoning_effort`; max_tokens 4000, as for the other reasoning models.
