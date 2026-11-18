@@ -91,9 +91,12 @@ reports Book's config error in `/models`, and answers a Book turn with 503.
 Python: `.python-version` = `3.14`. Render's Python page says this file
 may omit the patch version (Render then uses the latest 3.14.x); only the
 `PYTHON_VERSION` env var needs a full `X.Y.Z`, so the pin is kept in one
-place, the file. `requirements.txt` says 3.11+; 3.14 is
-what the suite runs on here (3.14.6) and Render's current default line
-(3.14.10, per render.com/docs/python-version). No new dependencies.
+place, the file. `requirements.txt` says 3.11+. Render's current default
+line is 3.14.10 (per render.com/docs/python-version, checked during
+verification). The suite was reproduced on Python 3.12.3 during
+verification; a 3.14 suite run is unverified. The connector itself never
+imports discord, so the Render service is unaffected either way.
+No new dependencies.
 
 Record: the instance's own data dir (`data/frankenstein/`), which resets
 when the free instance restarts. Known free-tier trade.
