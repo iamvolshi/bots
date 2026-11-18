@@ -153,7 +153,8 @@ def test_register_is_frankenstein_only(entity):
     c, base, _ = entity
     for persona in ("Elara", "ARCHETRON"):
         st, body = chat(base, persona, register="book")
-        assert st == 400 and "Frankenstein" in body["error"]
+        assert st == 400
+        assert body["error"] == f"register is Frankenstein only; {persona} has none"
     st, body = chat(base, "Frankenstein")  # Frankenstein needs one
     assert st == 400
     st, _ = chat(base, "Frankenstein", register="radio")
@@ -298,6 +299,17 @@ def test_connector_main_ignores_cartridge_and_boots_the_entity(tmp_path, env, ca
     assert "warning: Elara is not configured" in out.err  # a warning, not a boot failure
     assert (tmp_path / "entity" / "katie-state.json").is_file()
     assert not (tmp_path / "archetron").exists()
+
+
+def test_main_warns_about_old_per_persona_records(tmp_path, env, capsys):
+    (tmp_path / "archetron").mkdir()
+    (tmp_path / "archetron" / "k-record.jsonl").write_text("", encoding="utf-8")
+    env.setenv("DATA_DIR", str(tmp_path))
+    env.setenv("PORT", "not-a-port")
+    env.setattr(conn, "load_dotenv", lambda _p: None)
+    assert conn.main([]) == 2
+    err = capsys.readouterr().err
+    assert "per-persona records" in err and "archetron" in err
 
 
 def test_discord_bot_path_still_reads_cartridge(tmp_path, env):

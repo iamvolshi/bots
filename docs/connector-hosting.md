@@ -98,7 +98,7 @@ verification; a 3.14 suite run is unverified. The connector itself never
 imports discord, so the Render service is unaffected either way.
 No new dependencies.
 
-Record: the instance's own data dir (`data/entity/` since the shared-entity round), which resets
+Record: the instance's own data dir (`data/entity/` since the shared-entity round; older per-persona dirs are not loaded, and the connector warns at boot when it finds one), which resets
 when the free instance restarts. Known free-tier trade.
 
 ## Verification

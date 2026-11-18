@@ -619,7 +619,18 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, ValueError) as exc:
         print(f"cartridge error: {exc}", file=sys.stderr)
         return 2
-    data_dir = Path(os.environ.get("DATA_DIR", "data")) / mask_seam.ENTITY_DIR
+    base_dir = Path(os.environ.get("DATA_DIR", "data"))
+    data_dir = base_dir / mask_seam.ENTITY_DIR
+    # Records from before the shared entity (one dir per persona) are not
+    # loaded: say so once, never silently start empty over them.
+    if not (data_dir / "k-record.jsonl").is_file():
+        old = [m.slug for m in masks if (base_dir / m.slug / "k-record.jsonl").is_file()]
+        if old:
+            print(
+                f"warning: {', '.join(str(base_dir / s) for s in old)} hold per-persona "
+                f"records that the shared entity ({data_dir}) does not load",
+                file=sys.stderr, flush=True,
+            )
 
     def no_model(*_args: object) -> str:
         raise RuntimeError("model not configured")
