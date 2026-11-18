@@ -126,7 +126,11 @@ async def generate_reply(
     payload: dict = {
         "model": model,
         "messages": messages,
-        "max_tokens": 4000 if provider == "meta" else DEFAULT_MAX_TOKENS,
+        # Spark and Mercury 3 are reasoning models: reasoning tokens
+        # bill inside max_tokens (Mercury spent 150-420 of them on one
+        # short Book reply, 2026-11-17), so a 300 cap can leave an empty
+        # answer. Both get the larger budget.
+        "max_tokens": 4000 if provider in ("meta", "mercury") else DEFAULT_MAX_TOKENS,
         "temperature": 0.7,
     }
     if provider == "meta":

@@ -111,6 +111,7 @@ def test_mercury_request_shape(env):
     assert call["url"] == "https://api.inceptionlabs.ai/v1/chat/completions"
     assert call["headers"]["Authorization"] == "Bearer inc-test-key"
     assert call["json"]["model"] == "mercury-3"
+    assert call["json"]["max_tokens"] == 4000  # reasoning tokens count inside the cap
     assert "reasoning_effort" not in call["json"]
 
 
