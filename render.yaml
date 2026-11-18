@@ -1,0 +1,25 @@
+# Render Blueprint: the Audit UI connector (bot/connector.py) as a web
+# service. Secrets are placeholders (sync: false): set their values in the
+# Render dashboard, never here. Book has no default: set BOOK_PROVIDER
+# (mercury or subq) and, for SubQ, SUBQ_MODEL in the dashboard.
+services:
+  - type: web
+    name: hackenstein-connector
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m bot.connector
+    healthCheckPath: /health
+    envVars:
+      - key: CARTRIDGE
+        value: cartridges/frankenstein.json
+      - key: CONNECTOR_HOST
+        value: 0.0.0.0
+      - key: CONNECTOR_ALLOW_ORIGINS
+        value: https://hackenstein.netlify.app
+      - key: META_MODEL_API_KEY
+        sync: false
+      - key: INCEPTION_API_KEY
+        sync: false
+      - key: SUBQ_API_KEY
+        sync: false

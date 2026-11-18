@@ -17,6 +17,7 @@ pagination:
     GET  /chain?kid=&subject=   one subject's entries, record order
     GET  /kidmap                KID handle -> KID tag
     GET  /models                the live register -> provider/model map
+    GET  /health                ok + the booted persona slug (hosting)
 
 Boots like the bot: CARTRIDGE picks the ONE persona, DATA_DIR is the
 base, the record is data/<slug>/. A tampered record refuses to boot
@@ -43,7 +44,11 @@ Limits, said plainly:
   kernel. The connector names the booted kernel 1 and serves the
   real tag as its label in /kidmap. One kernel, one handle.
 
-Binds 127.0.0.1 only. A request carrying an Origin header is served
+Loopback by default, public by opt-in (bot/hosting.py): CONNECTOR_HOST
+(default 127.0.0.1) is the bind address, PORT (else CONNECTOR_PORT, else
+8787) the port. Bound to loopback, only loopback Host headers are served;
+bound publicly (0.0.0.0, e.g. on Render), any Host is. Either way, a
+request carrying an Origin header is served
 only when that origin is a loopback page (http://127.0.0.1:<port> or
 http://localhost:<port>) or listed in CONNECTOR_ALLOW_ORIGINS
 (comma-separated); any other web page gets HTTP 403, so a page open in
@@ -73,6 +78,7 @@ from .engines import EngineLoop
 from .engines.erie import ErieResult
 from .engines.katie import KatieError, KatieRecord
 from .persona import Persona, load_cartridge
+from . import hosting
 
 # The seam's number for the one booted kernel (see the KID note above).
 CONNECTOR_KID = 1
@@ -80,11 +86,7 @@ CONNECTOR_KID = 1
 CONNECTOR_CHANNEL_ID = 1
 # Who the loop records as the speaker of an HTTP turn.
 CONNECTOR_SPEAKER = "Audit UI"
-DEFAULT_PORT = 8787
-# The only address the connector listens on.
-BIND_HOST = "127.0.0.1"
 _LOOPBACK_ORIGIN = re.compile(r"http://(127\.0\.0\.1|localhost)(:\d{1,5})?")
-_LOOPBACK_HOST = re.compile(r"(127\.0\.0\.1|localhost)(:\d{1,5})?")
 # Largest request body read; a /chat or /ask body is a few hundred bytes.
 MAX_BODY_BYTES = 1_000_000
 
@@ -394,6 +396,10 @@ class Connector:
         ConnectorError."""
         parts = urlsplit(raw_path)
         path = parts.path.rstrip("/") or "/"
+        if method == "GET" and path == "/health":
+            # Outside the lock: a health check must answer during a
+            # model call. No secrets, no model names, no record data.
+            return {"ok": True, "persona": self.persona.slug}
         query = parse_qs(parts.query)
         with self.lock:
             if method == "GET":
@@ -456,13 +462,11 @@ def origin_allowed(origin: str | None) -> bool:
     return bool(_LOOPBACK_ORIGIN.fullmatch(origin)) or origin in allowed_origins()
 
 
-def host_allowed(host: str | None) -> bool:
-    """The Host header must name the loopback address (blocks a
-    DNS-rebound page, which sends its own name and no Origin)."""
-    return host is not None and bool(_LOOPBACK_HOST.fullmatch(host))
-
-
-def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
+def make_handler(
+    connector: Connector, bound_to: str = hosting.DEFAULT_HOST,
+) -> type[BaseHTTPRequestHandler]:
+    """`bound_to` is the address the server listens on; it picks the
+    Host rule (hosting.host_allowed)."""
     class Handler(BaseHTTPRequestHandler):
         server_version = "audit-connector/1"
 
@@ -482,7 +486,7 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
             self.wfile.write(data)
 
         def _run(self, method: str) -> None:
-            if not host_allowed(self.headers.get("Host")):
+            if not hosting.host_allowed(self.headers.get("Host"), bound_to):
                 self._send(403, {"error": "host not allowed: call the connector at 127.0.0.1 or localhost"})
                 return
             if not origin_allowed(self.headers.get("Origin")):
@@ -525,7 +529,7 @@ def make_handler(connector: Connector) -> type[BaseHTTPRequestHandler]:
             self._run("POST")
 
         def do_OPTIONS(self) -> None:  # noqa: N802  (CORS preflight)
-            if not host_allowed(self.headers.get("Host")) or not origin_allowed(self.headers.get("Origin")):
+            if not hosting.host_allowed(self.headers.get("Host"), bound_to) or not origin_allowed(self.headers.get("Origin")):
                 self._send(403, {"error": "origin not allowed"})
                 return
             self.send_response(204)
@@ -610,12 +614,17 @@ def main(argv: list[str] | None = None) -> int:
         for name, route in model_map["registers"].items():
             if "error" in route:
                 print(f"warning: {name} is not configured: {route['error']}", file=sys.stderr, flush=True)
-    port = int(os.environ.get("CONNECTOR_PORT", str(DEFAULT_PORT)))
-    server = ThreadingHTTPServer((BIND_HOST, port), make_handler(connector))
+    host = hosting.bind_host()
+    try:
+        port = hosting.bind_port()
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+    server = ThreadingHTTPServer((host, port), make_handler(connector, host))
     print(
         f"connector serving persona={persona.name} account={persona.slug} "
         f"kid={CONNECTOR_KID}:{connector.kid_tag} data={data_dir} "
-        f"at http://127.0.0.1:{server.server_address[1]}",
+        f"at {hosting.display_url(host, server.server_address[1])}",
         flush=True,
     )
     try:

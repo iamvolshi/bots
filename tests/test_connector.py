@@ -322,8 +322,8 @@ def test_rebound_host_and_huge_body_are_refused(served):
     assert not conn.origin_allowed("http://127.0.0.1:5173\n")
 
 
-def test_connector_binds_loopback_only():
-    assert conn.BIND_HOST == "127.0.0.1"
+def test_connector_binds_loopback_by_default():
+    assert conn.hosting.DEFAULT_HOST == "127.0.0.1"
 
 
 # -- mappings --------------------------------------------------------
