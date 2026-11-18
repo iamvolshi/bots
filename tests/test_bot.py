@@ -56,8 +56,9 @@ def test_cartridge_loads_archetron():
     persona = load_cartridge(CARTRIDGE)
     assert persona.name == "ARCHETRON"
     assert persona.command == "!archetron"
-    assert persona.model_provider == "meta"
-    assert persona.model_name == "muse-spark-1.3-contributor"
+    # Documentation truth only (env drives the turn): ARCHETRON runs on NVIDIA.
+    assert persona.model_provider == "nvidia"
+    assert persona.model_name == "nvidia/nemotron-3.5-bolt-e4b"
     assert persona.ambient_channels == ("volvabard", "general")
     assert persona.source == "flat-discord"
     assert "Not an assistant" in persona.system_prompt
