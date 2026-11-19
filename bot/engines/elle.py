@@ -127,7 +127,10 @@ class ElleLesson:
 MAX_JUDGMENTS_PER_CALL = 3
 # Seconds of judging one derive() may start new calls in. With the 20s
 # judgment timeout a turn waits at most about twice this (the Discord bot
-# waits on it inside its event loop).
+# waits on it inside its event loop). The judgment stays inline here on
+# purpose, not on a background thread: the engine's log and in-memory
+# state have a single writer, and a second thread judging would race
+# the record.
 JUDGMENT_BUDGET_S = 20.0
 
 # Verdicts that make a lesson. A logged entry with no verdict predates
