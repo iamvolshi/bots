@@ -1,4 +1,5 @@
-"""One entity, three masks: Frankenstein, Elara and ARCHETRON on ONE loop.
+"""One entity, one mask, three voices: Frankenstein's Book, Movie and
+Young Frankenstein registers on ONE loop. Elara and ARCHETRON are cut.
 
 Darren: "Persona is just what mask you prefer to talk to the entity with.
 The entity holds the record. It's all shared everything."
@@ -21,15 +22,18 @@ from bot import connector as conn
 from bot import masks as mask_seam
 from bot.config import ConfigError, Route, load_config
 from bot.connector import boot_connector, make_handler
+from bot.persona import load_cartridge
 
 REPO = Path(__file__).resolve().parent.parent
 MASKS = mask_seam.load_masks(REPO / "cartridges")
-SLUGS = ["frankenstein", "elara", "archetron"]
-NAMES = ["Frankenstein", "Elara", "ARCHETRON"]
+SLUGS = ["frankenstein"]
+NAMES = ["Frankenstein"]
+REGISTERS = ["movie", "book", "young-frankenstein"]
 
 ROUTE_ENV = (
     "MODEL_PROVIDER", "MODEL_NAME", "META_MODEL_API_KEY", "MODEL_API_KEY",
     "MOVIE_PROVIDER", "MOVIE_MODEL", "BOOK_PROVIDER", "BOOK_MODEL",
+    "YOUNG_FRANKENSTEIN_PROVIDER", "YOUNG_FRANKENSTEIN_MODEL",
     "ELARA_PROVIDER", "ELARA_MODEL", "ARCHETRON_PROVIDER", "ARCHETRON_MODEL",
     "INCEPTION_API_KEY", "MERCURY_MODEL", "SUBQ_API_KEY", "SUBQ_MODEL",
     "NVIDIA_API_KEY", "NVIDIA_MODEL", "OPENROUTER_API_KEY",
@@ -44,7 +48,7 @@ def env(monkeypatch):
 
 
 def stub_resolve(mask, register):
-    """A test double: one stub route per mask (and per register)."""
+    """A test double: one stub route per register."""
     tag = f"{mask.slug}-{register}" if register else mask.slug
     return Route(provider=f"stub-{tag}", model=f"stub-model-{tag}", api_key="stub-key", url="")
 
@@ -97,91 +101,74 @@ def chat(base, persona, message="hi", register=None):
     return call(base, "/chat", body)
 
 
-# -- three masks, one loop -------------------------------------------------
+# -- one mask, three voices, one loop --------------------------------------
 
 
-def test_loads_the_three_masks():
+def test_loads_the_one_mask_with_three_registers():
     assert [m.name for m in MASKS] == NAMES
     assert [m.slug for m in MASKS] == SLUGS
+    assert [r for r, _ in MASKS[0].register_prompts] == REGISTERS
 
 
-def test_all_three_masks_chat_on_one_loop_voice_and_route_follow_the_mask(entity):
+def test_the_three_voices_chat_on_one_loop_voice_and_route_follow_the_register(entity):
     c, base, rec = entity
-    for persona, register in (("Frankenstein", "movie"), ("Frankenstein", "book"), ("Elara", None), ("ARCHETRON", None)):
-        st, turn = chat(base, persona, register=register)
+    for register in REGISTERS:
+        st, turn = chat(base, "Frankenstein", register=register)
         assert st == 200, turn
-        tag = f"{persona.lower()}-{register}" if register else persona.lower()
+        tag = f"frankenstein-{register}"
         assert turn["served_by"] == {"provider": f"stub-{tag}", "model": f"stub-model-{tag}"}
-    by_name = {m.name: m for m in MASKS}
-    assert [call_["voice"] for call_ in rec.calls] == [
-        by_name["Frankenstein"].voice_for("movie"),
-        by_name["Frankenstein"].voice_for("book"),
-        by_name["Elara"].system_prompt,
-        by_name["ARCHETRON"].system_prompt,
-    ]
-    # The engine context names the turn's mask, not a booted one.
-    assert "Elara" in rec.calls[2]["context"]
-    assert "ARCHETRON" in rec.calls[3]["context"]
+    frank = MASKS[0]
+    assert [call_["voice"] for call_ in rec.calls] == [frank.voice_for(r) for r in REGISTERS]
+    assert len({call_["voice"] for call_ in rec.calls}) == 3  # three distinct voices
     assert c.loop.katie.kid is not None  # one kernel
 
 
-def test_max_reply_chars_follow_the_mask(tmp_path, env):
-    long_reply = "x" * 5000
-    c, server, base = serve(tmp_path, Recorder(long_reply))
-    try:
-        sizes = {m.name: m.max_reply_chars for m in MASKS}
-        for persona, register in (("Frankenstein", "movie"), ("Elara", None), ("ARCHETRON", None)):
-            _, turn = chat(base, persona, register=register)
-            assert len(turn["engines"]["arche"]["reply"]) == sizes[persona]
-        assert len({*sizes.values()}) == 3  # the three caps really differ
-    finally:
-        server.shutdown()
-        server.server_close()
+def test_young_frankenstein_voice_is_a_labelled_draft():
+    voice = MASKS[0].voice_for("young-frankenstein")
+    assert voice.startswith("DRAFT.")
+    assert "Puttin' on the Ritz" in voice
+    assert "Young Frankenstein" in voice
 
 
-def test_persona_is_required_and_unknown_masks_are_refused(entity):
+def test_elara_and_archetron_are_400_naming_frankenstein(entity):
     c, base, _ = entity
     st, body = call(base, "/chat", {"message": "hi"})
     assert st == 400 and body["known_personas"] == NAMES
-    st, body = chat(base, "Igor")
-    assert st == 400 and body["known_personas"] == NAMES
-    assert all(n in body["error"] for n in NAMES)
-    assert c.loop.katie.entries() == []
-
-
-def test_register_is_frankenstein_only(entity):
-    c, base, _ = entity
-    for persona in ("Elara", "ARCHETRON"):
+    for persona in ("Elara", "ARCHETRON", "Igor"):
         st, body = chat(base, persona, register="book")
-        assert st == 400
-        assert body["error"] == f"register is Frankenstein only; {persona} has none"
-    st, body = chat(base, "Frankenstein")  # Frankenstein needs one
-    assert st == 400
-    st, _ = chat(base, "Frankenstein", register="radio")
-    assert st == 400
+        assert st == 400 and body["known_personas"] == NAMES
+        assert "Frankenstein" in body["error"]
     assert c.loop.katie.entries() == []
 
 
-# -- per-mask routes (real config resolver) -------------------------------
+def test_a_register_is_required_and_must_be_known(entity):
+    c, base, _ = entity
+    assert chat(base, "Frankenstein")[0] == 400
+    st, body = chat(base, "Frankenstein", register="radio")
+    assert st == 400 and "young-frankenstein" in body["error"]
+    assert c.loop.katie.entries() == []
 
 
-def test_unconfigured_mask_is_503_and_records_nothing(tmp_path, env):
+# -- routes (real config resolver) --------------------------------------------
+
+
+def test_unconfigured_young_frankenstein_is_503_and_records_nothing(tmp_path, env):
     rec = Recorder()
     c, server, base = serve(tmp_path, rec, resolve=mask_seam.mask_route)
     try:
-        st, body = chat(base, "Elara")
-        assert st == 503
-        assert "ELARA_PROVIDER not set" in body["missing_config"] and body["persona"] == "Elara"
-        env.setenv("ARCHETRON_PROVIDER", "nvidia")
-        st, body = chat(base, "ARCHETRON")
-        assert st == 503 and "NVIDIA_MODEL not set" in body["missing_config"]
-        env.setenv("NVIDIA_MODEL", "stub-nvidia-id")
-        st, body = chat(base, "ARCHETRON")
-        assert st == 503 and "NVIDIA_API_KEY not set" in body["missing_config"]
-        # No fallback to another mask's route: Movie is configured, Elara still refuses.
         env.setenv("META_MODEL_API_KEY", "stub-meta-key")
+        st, body = chat(base, "Frankenstein", register="young-frankenstein")
+        assert st == 503
+        assert body["error"].startswith("Young Frankenstein is not configured")
+        assert "YOUNG_FRANKENSTEIN_PROVIDER not set" in body["missing_config"]
+        assert body["register"] == "young-frankenstein"
+        # The provider alone is not enough: the model is never guessed.
+        env.setenv("YOUNG_FRANKENSTEIN_PROVIDER", "meta")
+        st, body = chat(base, "Frankenstein", register="young-frankenstein")
+        assert st == 503 and "YOUNG_FRANKENSTEIN_MODEL not set" in body["missing_config"]
+        # No fallback: Movie is configured and answers; Young Frankenstein still refuses.
         assert chat(base, "Frankenstein", register="movie")[0] == 200
-        assert chat(base, "Elara")[0] == 503
+        assert chat(base, "Frankenstein", register="young-frankenstein")[0] == 503
         assert len(c.loop.katie.entries()) == 2  # only the Movie turn
         assert len(rec.calls) == 1
     finally:
@@ -189,98 +176,109 @@ def test_unconfigured_mask_is_503_and_records_nothing(tmp_path, env):
         server.server_close()
 
 
-def test_mask_route_reads_its_own_env(env):
-    elara = next(m for m in MASKS if m.name == "Elara")
-    env.setenv("ELARA_PROVIDER", "subq")
-    env.setenv("ELARA_MODEL", "stub-subq-id")
-    env.setenv("SUBQ_API_KEY", "stub-subq-key")
-    assert mask_seam.mask_route(elara, None).public() == {"provider": "subq", "model": "stub-subq-id"}
-    frank = next(m for m in MASKS if m.name == "Frankenstein")
+def test_young_frankenstein_routes_and_serves_its_own_model(tmp_path, env):
+    env.setenv("YOUNG_FRANKENSTEIN_PROVIDER", "nvidia")
+    env.setenv("YOUNG_FRANKENSTEIN_MODEL", "stub-yf-model-id")
+    env.setenv("NVIDIA_API_KEY", "stub-nvidia-key")
+    env.setenv("NVIDIA_MODEL", "stub-other-nvidia-id")  # the register's own model wins
+    rec = Recorder()
+    c, server, base = serve(tmp_path, rec, resolve=mask_seam.mask_route)
+    try:
+        st, turn = chat(base, "Frankenstein", register="young-frankenstein")
+        assert st == 200
+        assert turn["served_by"] == {"provider": "nvidia", "model": "stub-yf-model-id"}
+        assert rec.calls[0]["route"] == {"provider": "nvidia", "model": "stub-yf-model-id"}
+        assert rec.calls[0]["voice"] == MASKS[0].voice_for("young-frankenstein")
+        _, m = call(base, "/models")
+        assert m["registers"]["young-frankenstein"] == {"provider": "nvidia", "model": "stub-yf-model-id"}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_mask_route_needs_a_register(env):
     with pytest.raises(ConfigError, match="needs a register"):
-        mask_seam.mask_route(frank, None)
+        mask_seam.mask_route(MASKS[0], None)
+    elara = load_cartridge(REPO / "cartridges" / "elara.json")
+    with pytest.raises(ConfigError, match="no registers"):
+        mask_seam.mask_route(elara, None)
 
 
 # -- one shared record ---------------------------------------------------------
 
 
-def test_turns_from_all_three_masks_share_one_record(entity):
+def test_turns_from_all_three_voices_share_one_record(entity):
     c, base, _ = entity
-    chat(base, "Frankenstein", "from the creature", register="movie")
-    chat(base, "Elara", "from the singer")
-    chat(base, "ARCHETRON", "from the machine")
+    for register in REGISTERS:
+        chat(base, "Frankenstein", f"from {register}", register=register)
     st, entries = call(base, "/entries")
     assert st == 200 and len(entries) == 6
     assert {e["kid"] for e in entries} == {1}  # one kernel
-    replies = [e["evidence"] for e in entries if e["reason"].startswith("assistant")]
-    assert replies == NAMES  # each reply recorded under its own mask
     _, chain = call(base, "/chain?kid=1&subject=turn")
     assert [e["id"] for e in chain] == [e["id"] for e in entries]
-    records = [call(base, f"/record/{slug}") for slug in SLUGS]
-    assert all(st == 200 for st, _ in records)
-    fields = [r["fields"] for _, r in records]
-    assert fields[0] == fields[1] == fields[2]  # the same record for every mask
-    st, body = call(base, "/record/igor")
-    assert st == 404 and body["served_accounts"] == SLUGS
+    st, record = call(base, "/record/frankenstein")
+    assert st == 200 and sum(len(v) for v in record["fields"].values()) == 6
+    for slug in ("elara", "archetron", "igor"):
+        st, body = call(base, f"/record/{slug}")
+        assert st == 404 and body["served_accounts"] == SLUGS
+        assert "frankenstein" in body["error"]
 
 
 # -- THE PROOF: one ELLE ----------------------------------------------------------
 
 
-def test_a_lesson_learned_under_one_mask_is_injected_under_another(entity):
+def test_a_lesson_learned_on_one_voice_is_injected_on_another(entity):
     _c, base, rec = entity
-    st, turn = chat(base, "Elara", "I love thunderstorms at night")
+    st, turn = chat(base, "Frankenstein", "I love thunderstorms at night", register="book")
     assert st == 200
     lesson = turn["engines"]["elle_promoted"]
     assert lesson is not None and lesson["detail"].endswith("loves thunderstorms at night")
-    st, turn = chat(base, "ARCHETRON", "what do you know about me?")
-    assert st == 200
-    assert lesson in turn["engines"]["lessons_in_prompt"]["injected"]
-    # The other mask's model really saw it: ELLE carried it, not the models.
-    assert lesson["detail"] in rec.calls[-1]["context"]
-    st, turn = chat(base, "Frankenstein", "and you?", register="book")
-    assert lesson in turn["engines"]["lessons_in_prompt"]["injected"]
-    assert lesson["detail"] in rec.calls[-1]["context"]
+    for register in ("young-frankenstein", "movie"):
+        st, turn = chat(base, "Frankenstein", "what do you know about me?", register=register)
+        assert st == 200
+        assert lesson in turn["engines"]["lessons_in_prompt"]["injected"]
+        # The other voice's model really saw it: ELLE carried it, not the models.
+        assert lesson["detail"] in rec.calls[-1]["context"]
 
 
 # -- /models, /health --------------------------------------------------------------
 
 
-def test_models_shape_is_extended_and_additive(entity):
+def test_models_shape_one_mask_three_registers(entity):
     _c, base, _ = entity
     st, m = call(base, "/models")
     assert st == 200
-    assert set(m) == {"persona", "personas", "default", "registers", "register_voices", "persona_routes"}
+    assert set(m) == {"persona", "personas", "default", "registers", "register_voices"}
+    assert "persona_routes" not in m
     assert m["persona"] == "entity"
     assert m["personas"] == NAMES
-    assert set(m["registers"]) == {"movie", "book"}
-    assert m["registers"]["book"] == {"provider": "stub-frankenstein-book", "model": "stub-model-frankenstein-book"}
-    assert m["register_voices"] == ["movie", "book"]
-    assert m["persona_routes"] == {
-        "Elara": {"provider": "stub-elara", "model": "stub-model-elara"},
-        "ARCHETRON": {"provider": "stub-archetron", "model": "stub-model-archetron"},
+    assert list(m["registers"]) == REGISTERS
+    assert m["registers"]["young-frankenstein"] == {
+        "provider": "stub-frankenstein-young-frankenstein", "model": "stub-model-frankenstein-young-frankenstein",
     }
+    assert m["register_voices"] == REGISTERS
 
 
-def test_models_reports_unconfigured_masks_without_keys(tmp_path, env):
-    env.setenv("ELARA_PROVIDER", "subq")
+def test_models_reports_unconfigured_registers_without_keys(tmp_path, env):
+    env.setenv("BOOK_PROVIDER", "subq")
     env.setenv("SUBQ_API_KEY", "stub-secret-value")
     c, server, base = serve(tmp_path, Recorder(), resolve=mask_seam.mask_route)
     try:
         _, m = call(base, "/models")
-        assert "SUBQ_MODEL not set" in m["persona_routes"]["Elara"]["error"]
-        assert "ARCHETRON_PROVIDER not set" in m["persona_routes"]["ARCHETRON"]["error"]
+        assert "SUBQ_MODEL not set" in m["registers"]["book"]["error"]
+        assert "YOUNG_FRANKENSTEIN_PROVIDER not set" in m["registers"]["young-frankenstein"]["error"]
         assert "stub-secret-value" not in json.dumps(m)
     finally:
         server.shutdown()
         server.server_close()
 
 
-def test_health_names_the_three_masks_only(entity):
+def test_health_names_frankenstein_only(entity):
     c, base, _ = entity
-    chat(base, "Elara", "a secret thought")
+    chat(base, "Frankenstein", "a secret thought", register="movie")
     with c.lock:  # answers during a model call
         st, h = call(base, "/health")
-    assert st == 200 and h == {"ok": True, "personas": SLUGS}
+    assert st == 200 and h == {"ok": True, "personas": ["frankenstein"]}
 
 
 # -- boot -------------------------------------------------------------------------
@@ -296,25 +294,28 @@ def test_connector_main_ignores_cartridge_and_boots_the_entity(tmp_path, env, ca
     assert "cartridge error" not in out.err
     model_map = json.loads(next(l for l in out.out.splitlines() if l.startswith("model map: "))[len("model map: "):])
     assert model_map["personas"] == NAMES
-    assert "warning: Elara is not configured" in out.err  # a warning, not a boot failure
+    # A warning, not a boot failure.
+    assert "warning: young-frankenstein is not configured" in out.err
+    assert "Elara" not in out.err and "ARCHETRON" not in out.err
     assert (tmp_path / "entity" / "katie-state.json").is_file()
-    assert not (tmp_path / "archetron").exists()
 
 
 def test_main_warns_about_old_per_persona_records(tmp_path, env, capsys):
-    (tmp_path / "archetron").mkdir()
-    (tmp_path / "archetron" / "k-record.jsonl").write_text("", encoding="utf-8")
+    (tmp_path / "frankenstein").mkdir()
+    (tmp_path / "frankenstein" / "k-record.jsonl").write_text("", encoding="utf-8")
     env.setenv("DATA_DIR", str(tmp_path))
     env.setenv("PORT", "not-a-port")
     env.setattr(conn, "load_dotenv", lambda _p: None)
     assert conn.main([]) == 2
     err = capsys.readouterr().err
-    assert "per-persona records" in err and "archetron" in err
+    assert "per-persona records" in err and "frankenstein" in err
 
 
 def test_discord_bot_path_still_reads_cartridge(tmp_path, env):
+    # The Elara / ARCHETRON cartridges stay for the Discord bots.
     env.setenv("DISCORD_TOKEN", "t")
     env.setenv("META_MODEL_API_KEY", "k")
     env.setenv("CARTRIDGE", "cartridges/elara.json")
     cfg = load_config(env_path=tmp_path / ".env")
     assert cfg.cartridge_path.name == "elara.json"
+    assert (REPO / "cartridges" / "archetron.json").is_file()

@@ -181,7 +181,11 @@ def route_for(provider: str, model: str = "") -> Route:
 #   BOOK_PROVIDER                 mercury or subq. NO DEFAULT.
 #   BOOK_MODEL                    optional; else the provider's own
 #                                 model setting (MERCURY_MODEL / SUBQ_MODEL).
-REGISTERS = ("movie", "book")
+#   YOUNG_FRANKENSTEIN_PROVIDER   REQUIRED, no default.
+#   YOUNG_FRANKENSTEIN_MODEL      REQUIRED, no default: the model is
+#                                 Darren's pick, never guessed. Unset,
+#                                 the register's turns are refused (503).
+REGISTERS = ("movie", "book", "young-frankenstein")
 BOOK_PROVIDERS = ("mercury", "subq")
 
 
@@ -201,6 +205,19 @@ def register_route(register: str) -> Route:
                 f"BOOK_PROVIDER must be mercury or subq, got {provider!r}"
             )
         return route_for(provider, _env("BOOK_MODEL"))
+    if register == "young-frankenstein":
+        provider = _env("YOUNG_FRANKENSTEIN_PROVIDER").lower()
+        if not provider:
+            raise ConfigError(
+                "YOUNG_FRANKENSTEIN_PROVIDER not set (Young Frankenstein has no default)"
+            )
+        model = _env("YOUNG_FRANKENSTEIN_MODEL")
+        if not model:
+            raise ConfigError(
+                "YOUNG_FRANKENSTEIN_MODEL not set (Young Frankenstein's model is "
+                "not picked; none is guessed)"
+            )
+        return route_for(provider, model)
     raise ConfigError(f"register must be one of {', '.join(REGISTERS)}, got {register!r}")
 
 def load_config(env_path: Path | None = None) -> Config:

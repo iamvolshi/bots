@@ -328,7 +328,7 @@ def test_models_status_is_the_live_map(frank, env):
     assert status["persona"] == "entity"
     assert status["registers"]["movie"] == {"provider": "meta", "model": "muse-spark-1.3-contributor"}
     assert status["registers"]["book"] == {"provider": "mercury", "model": "mercury-3"}
-    assert status["register_voices"] == ["movie", "book"]
+    assert status["register_voices"] == ["movie", "book", "young-frankenstein"]
     assert "inc-k" not in json.dumps(status) and "meta-k" not in json.dumps(status)
     env.setenv("BOOK_PROVIDER", "subq")
     st, status = call(base, "/models")

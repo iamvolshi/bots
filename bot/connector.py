@@ -16,14 +16,16 @@ pagination:
     GET  /belief-pool?at=<ms>   entries live at that moment
     GET  /chain?kid=&subject=   one subject's entries, record order
     GET  /kidmap                KID handle -> KID tag
-    GET  /models                the live mask / register -> provider/model map
-    GET  /health                ok + the three mask slugs (hosting)
+    GET  /models                the live register -> provider/model map
+    GET  /health                ok + the served mask slug (hosting)
 
-One entity, three masks (bot/masks.py): the connector loads the
-Frankenstein, Elara and ARCHETRON cartridges and boots ONE loop on ONE
-shared data dir, DATA_DIR/entity. The mask is chosen per turn and picks
-only the voice and the model route; the record, ELLE's lessons and the
-history are shared. CARTRIDGE does not pick the connector's persona (the
+One entity, one mask, three voices (bot/masks.py): the connector loads
+the Frankenstein cartridge (registers Book, Movie, Young Frankenstein)
+and boots ONE loop on ONE shared data dir, DATA_DIR/entity. The register
+is chosen per turn and picks only the voice and the model route; the
+record, ELLE's lessons and the history are shared. The Elara and
+ARCHETRON masks are cut from the connector (their cartridges stay for
+the Discord bots). CARTRIDGE does not pick the connector's persona (the
 Discord bot still uses it). A tampered record refuses to boot
 (exit 3), as `python -m bot` does. Reads go through the loop's own
 parsing (KatieKernel._load_chain, KatieRecord.from_line); this file
@@ -32,18 +34,17 @@ model.generate_reply with the cartridge system_prompt ->
 EngineLoop.record_reply. HTTP only: no Discord, no ambient, no tags.
 
 Limits, said plainly:
-- /chat needs a persona: one of the three mask names (400 otherwise,
-  naming them). There is no 409: all three masks are booted.
-- Elara and ARCHETRON run on ELARA_PROVIDER/_MODEL and
-  ARCHETRON_PROVIDER/_MODEL. No default: an unconfigured mask's turn is
-  refused (503) before anything is recorded. A register for them is 400.
-- Register (Frankenstein's book / movie, required for Frankenstein) picks the MODEL from config
-  (config.register_route: Movie -> MOVIE_PROVIDER/MOVIE_MODEL, default
-  meta Spark, independent of MODEL_PROVIDER; Book -> BOOK_PROVIDER, mercury or subq,
-  no default) and the voice from the cartridge's register_prompts when
-  it has them. Every /chat reply says which provider + model served
-  it in served_by. A Book turn with no Book config is refused (503)
-  before anything is recorded; it never falls back to Movie.
+- /chat needs a persona: the mask's name, Frankenstein (400 otherwise,
+  naming it). Elara and ARCHETRON are 400.
+- Register (book / movie / young-frankenstein, required) picks the MODEL
+  from config (config.register_route: Movie -> MOVIE_PROVIDER/MOVIE_MODEL,
+  default meta Spark, independent of MODEL_PROVIDER; Book ->
+  BOOK_PROVIDER, mercury or subq, no default; Young Frankenstein ->
+  YOUNG_FRANKENSTEIN_PROVIDER/_MODEL, both required, no default) and
+  the voice from the cartridge's register_prompts. Every /chat reply
+  says which provider + model served it in served_by. A turn on an
+  unconfigured register is refused (503) before anything is recorded;
+  it never falls back to another register.
 - POST /update is not served. The app's live adapter keeps its
   typed error for it.
 - No reply links: the loop marks no spans in its replies.
@@ -80,6 +81,9 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import ConfigError, Route, load_dotenv, REGISTERS
+
+# How a register is named in an error a person reads.
+REGISTER_LABELS = {"book": "Book", "movie": "Movie", "young-frankenstein": "Young Frankenstein"}
 from .engines import EngineLoop
 from .engines.erie import ErieResult
 from .engines.katie import KatieError, KatieRecord
@@ -175,7 +179,7 @@ def ask_result(question: str, erie: ErieResult) -> dict:
 
 @dataclass
 class Connector:
-    """The calls, over one shared loop and three masks. Not thread-safe
+    """The calls, over one shared loop and its masks. Not thread-safe
     by itself: the HTTP server holds `lock` around every call."""
 
     masks: tuple[Persona, ...]
@@ -324,7 +328,7 @@ class Connector:
         try:
             route = self.resolve(mask, register)
         except ConfigError as exc:
-            what = f"{register.capitalize()} is not configured" if register else f"{mask.name} is not configured"
+            what = f"{REGISTER_LABELS.get(register, register)} is not configured" if register else f"{mask.name} is not configured"
             raise ConnectorError(
                 503, f"{what}: {exc}", persona=mask.name, register=register, missing_config=str(exc),
             ) from None
@@ -393,7 +397,8 @@ class Connector:
     def models(self) -> dict:
         """The live mask / register -> provider/model map, from config.
         `registers` and `register_voices` are the register mask's
-        (Frankenstein); `persona_routes` are the other masks'."""
+        (Frankenstein). An unconfigured register reports its error,
+        never a key."""
         def safe(fn) -> dict:
             try:
                 return fn().public()
@@ -410,10 +415,6 @@ class Connector:
                 for r in REGISTERS
             },
             "register_voices": [name for name, _ in reg_mask.register_prompts] if reg_mask else [],
-            "persona_routes": {
-                m.name: safe(lambda m=m: self.resolve(m, None))
-                for m in self.masks if not m.register_prompts
-            },
         }
 
     # -- routing -----------------------------------------------------
@@ -613,7 +614,7 @@ def main(argv: list[str] | None = None) -> int:
     logger = logging.getLogger("connector")
     base = Path(__file__).resolve().parent.parent
     load_dotenv(base / ".env")
-    # All three masks; CARTRIDGE is not read here (the Discord bot uses it).
+    # The served mask (Frankenstein); CARTRIDGE is not read here (the Discord bot uses it).
     try:
         masks = mask_seam.load_masks(base / "cartridges")
     except (OSError, ValueError) as exc:
@@ -645,9 +646,9 @@ def main(argv: list[str] | None = None) -> int:
     connector.reply_fn = model_reply_fn()
     model_map = connector.models()
     print(f"model map: {json.dumps(model_map)}", flush=True)
-    # An unconfigured mask or register is a warning, never a boot failure:
-    # its turns answer 503 naming the missing setting.
-    for name, route in {**model_map["registers"], **model_map["persona_routes"]}.items():
+    # An unconfigured register is a warning, never a boot failure: its
+    # turns answer 503 naming the missing setting.
+    for name, route in model_map["registers"].items():
         if "error" in route:
             print(f"warning: {name} is not configured: {route['error']}", file=sys.stderr, flush=True)
     host = hosting.bind_host()

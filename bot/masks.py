@@ -1,18 +1,20 @@
-"""The three masks on one shared entity (the connector only).
+"""The mask the connector serves on the one shared entity (the connector only).
 
 Darren's doctrine: "Persona is just what mask you prefer to talk to the
 entity with. The entity holds the record. It's all shared everything."
 
-One EngineLoop, one data dir (DATA_DIR / "entity"), one record, one ELLE.
-A mask is chosen per turn and picks only the voice and the model route.
-There is no per-mask filtering of the record, the lessons or the history.
+One mask, three voices (Nov 19): Frankenstein, with the registers Book,
+Movie and Young Frankenstein. The Elara and ARCHETRON masks are cut from
+the connector; their cartridges stay for the Discord bots.
 
-Routes per mask, from the environment, never guessed, no fallback to
-another mask's route:
-- A mask with registers (Frankenstein): its register's route,
-  config.register_route (MOVIE_* / BOOK_*), as before.
-- Any other mask: <SLUG>_PROVIDER / <SLUG>_MODEL, e.g. ELARA_PROVIDER,
-  ARCHETRON_PROVIDER. No default: unset, the mask's turns are refused.
+One EngineLoop, one data dir (DATA_DIR / "entity"), one record, one ELLE.
+A register is chosen per turn and picks only the voice and the model
+route. There is no per-register filtering of the record, the lessons or
+the history.
+
+Routes come from the environment, never guessed, no fallback to another
+register's route: config.register_route (MOVIE_* / BOOK_* /
+YOUNG_FRANKENSTEIN_*).
 
 The Discord bot path (bot/bot.py, config.load_config, CARTRIDGE) does not
 use this module.
@@ -26,39 +28,32 @@ from .config import ConfigError, Route, register_route, route_for
 from .persona import Persona, load_cartridge
 
 # The masks the connector serves, in this order.
-MASK_CARTRIDGES = ("frankenstein.json", "elara.json", "archetron.json")
+MASK_CARTRIDGES = ("frankenstein.json",)
 # The one shared data dir under DATA_DIR: the entity's, not a persona's.
 ENTITY_DIR = "entity"
 
 
 def load_masks(cartridge_dir: Path) -> tuple[Persona, ...]:
-    """All three cartridges. Raises OSError / ValueError on a bad one."""
+    """The served cartridges. Raises OSError / ValueError on a bad one,
+    or on a served mask without registers (every route is a register's)."""
     masks = tuple(load_cartridge(Path(cartridge_dir) / name) for name in MASK_CARTRIDGES)
     names = [m.name for m in masks]
     if len(set(names)) != len(names):
         raise ValueError(f"mask names must differ, got {names}")
+    for m in masks:
+        if not m.register_prompts:
+            raise ValueError(f"mask {m.name} has no register_prompts; the connector routes by register")
     return masks
-
-
-def env_prefix(mask: Persona) -> str:
-    """ELARA, ARCHETRON: the env prefix of a mask's own route."""
-    return mask.slug.upper().replace("-", "_")
 
 
 def mask_route(mask: Persona, register: str | None) -> Route:
     """The route one turn of `mask` runs on. ConfigError names the
     missing setting; there is no default and no fallback."""
-    if mask.register_prompts:
-        if register is None:
-            raise ConfigError(f"{mask.name} needs a register")
-        return register_route(register)
-    prefix = env_prefix(mask)
-    provider = os.environ.get(f"{prefix}_PROVIDER", "").strip().lower()
-    if not provider:
-        raise ConfigError(
-            f"{prefix}_PROVIDER not set (the {mask.name} mask has no default model)"
-        )
-    return route_for(provider, os.environ.get(f"{prefix}_MODEL", "").strip())
+    if not mask.register_prompts:
+        raise ConfigError(f"{mask.name} has no registers; the connector routes by register")
+    if register is None:
+        raise ConfigError(f"{mask.name} needs a register")
+    return register_route(register)
 
 
 def loop_default_route() -> Route:

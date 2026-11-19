@@ -1,14 +1,15 @@
-# Render Blueprint: the Audit UI connector (bot/connector.py) as a web
-# service. It serves all three masks (Frankenstein, Elara, ARCHETRON) on one
-# shared entity; CARTRIDGE is not used by the connector.
+# Render Blueprint: the Hackenstein connector (bot/connector.py) as a web
+# service. It serves one mask, Frankenstein, in three voices (Book, Movie,
+# Young Frankenstein) on one shared entity; CARTRIDGE is not used by the
+# connector.
 #
 # Secrets are placeholders (sync: false): set their values in the Render
 # dashboard, never here. Routes are dashboard-managed too, with no defaults
 # in this file:
-#   MOVIE_PROVIDER / MOVIE_MODEL          Frankenstein, Movie (default meta Spark)
-#   BOOK_PROVIDER / BOOK_MODEL            Frankenstein, Book (mercury or subq; no default)
-#   ELARA_PROVIDER / ELARA_MODEL          Elara (no default)
-#   ARCHETRON_PROVIDER / ARCHETRON_MODEL  ARCHETRON (no default)
+#   MOVIE_PROVIDER / MOVIE_MODEL          Movie (default meta Spark)
+#   BOOK_PROVIDER / BOOK_MODEL            Book (mercury or subq; no default)
+#   YOUNG_FRANKENSTEIN_PROVIDER / _MODEL  Young Frankenstein (both required;
+#                                         no default; unset = 503)
 #   SUBQ_MODEL, NVIDIA_MODEL, MODEL_*     provider model ids, from each console
 services:
   - type: web
