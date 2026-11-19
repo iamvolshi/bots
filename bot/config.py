@@ -217,6 +217,10 @@ def register_route(register: str) -> Route:
                 "YOUNG_FRANKENSTEIN_MODEL not set (Young Frankenstein's model is "
                 "not picked; none is guessed)"
             )
+        if provider not in PROVIDERS:
+            raise ConfigError(
+                f"YOUNG_FRANKENSTEIN_PROVIDER must be one of {', '.join(PROVIDERS)}, got {provider!r}"
+            )
         return route_for(provider, model)
     raise ConfigError(f"register must be one of {', '.join(REGISTERS)}, got {register!r}")
 

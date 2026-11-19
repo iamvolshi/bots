@@ -202,7 +202,7 @@ def test_young_frankenstein_routes_and_serves_its_own_model(tmp_path, env):
         ("", "", "YOUNG_FRANKENSTEIN_PROVIDER not set"),
         ("meta", "", "YOUNG_FRANKENSTEIN_MODEL not set"),
         ("meta", "   ", "YOUNG_FRANKENSTEIN_MODEL not set"),
-        ("carrier-pigeon", "stub-id", "MODEL_PROVIDER must be one of"),
+        ("carrier-pigeon", "stub-id", "YOUNG_FRANKENSTEIN_PROVIDER must be one of"),
     ],
 )
 def test_young_frankenstein_register_route_never_guesses(env, provider, model, missing):

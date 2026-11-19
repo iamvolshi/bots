@@ -90,6 +90,7 @@ from . import masks as mask_seam
 
 # How a register is named in an error a person reads.
 REGISTER_LABELS = {"book": "Book", "movie": "Movie", "young-frankenstein": "Young Frankenstein"}
+
 # The seam's number for the one booted kernel (see the KID note above).
 CONNECTOR_KID = 1
 # The loop keys turns by channel; HTTP turns go in this one.
