@@ -138,9 +138,9 @@ def test_4b_an_empty_reply_or_a_timeout_also_leaves_it_unjudged(tmp_path):
         assert new == [] and loop.elle.lessons() == [] and log_rows(d) == []
 
 
-def test_5_unconfigured_route_runs_rules_only_with_no_judgment_call(tmp_path, env, caplog):
+def test_5_unconfigured_route_runs_rules_only_with_no_judgment_call(tmp_path, env):
     assert ej.judge_from_env() is None
-    assert "ELLE_PROVIDER not set" in caplog.text
+    assert ej.RULES_ONLY_WARNING.startswith("ELLE_PROVIDER not set")
     loop = loop_with(tmp_path, None)
     _, new = turn(loop, "I love thunderstorms at night")
     assert new == [LESSON]
@@ -171,6 +171,58 @@ def test_6b_rejected_and_grey_entries_are_known_after_reload(tmp_path):
     history = [{"role": "user", "content": "I love thunderstorms at night", "author_name": SPEAKER}]
     assert engine.derive(history=history, day=1, tick=2) == []
     assert stub.calls == []  # never re-judged across a restart
+
+
+def test_one_judgment_per_candidate_per_call_and_at_most_three_calls(tmp_path):
+    stub = StubModel("CONCLUDED")
+    engine = ElleEngine(log_path=tmp_path / "l.jsonl", judge=ej.make_judge(ROUTE, reply_fn=stub))
+    same = [{"role": "user", "content": "I love thunderstorms at night", "author_name": SPEAKER}] * 2
+    assert engine.derive(history=same, day=1, tick=1) == [LESSON]
+    assert len(stub.calls) == 1  # the same candidate twice: judged once
+    stub2 = StubModel("CONCLUDED")
+    many = ElleEngine(log_path=tmp_path / "m.jsonl", judge=ej.make_judge(ROUTE, reply_fn=stub2))
+    likes = [{"role": "user", "content": f"I love topic{i}", "author_name": SPEAKER} for i in range(5)]
+    assert len(many.derive(history=likes, day=1, tick=1)) == 3
+    assert len(stub2.calls) == 3  # the cap; the other two wait for the next turn
+    # Next turn: topic3, topic4 and the repetition candidate ('love' in 5 turns).
+    assert len(many.derive(history=likes, day=1, tick=2)) == 3
+    assert len(stub2.calls) == 6
+    assert many.derive(history=likes, day=1, tick=3) == []
+    assert len(stub2.calls) == 6  # everything judged: no call
+
+
+def test_a_failure_stops_this_turns_judgments(tmp_path):
+    stub = StubModel(ModelError("stub outage"))
+    engine = ElleEngine(log_path=tmp_path / "l.jsonl", judge=ej.make_judge(ROUTE, reply_fn=stub))
+    likes = [{"role": "user", "content": f"I love topic{i}", "author_name": SPEAKER} for i in range(3)]
+    assert engine.derive(history=likes, day=1, tick=1) == []
+    assert len(stub.calls) == 1  # one failed call per turn, not one per candidate
+
+
+def test_the_judgment_call_has_its_own_short_timeout(monkeypatch):
+    seen = {}
+
+    async def fake_generate_reply(**kw):
+        seen.update(kw)
+        return "CONCLUDED"
+
+    monkeypatch.setattr(m, "generate_reply", fake_generate_reply)
+    assert ej.make_judge(ROUTE)(LESSON, "preference") == "CONCLUDED"
+    assert seen["timeout_s"] == ej.JUDGMENT_TIMEOUT_S == 20.0
+    assert seen["max_tokens"] == 2000
+    seen.clear()
+    m.sync_reply_fn()(ROUTE, "hi", [], "voice", "ctx")
+    assert "timeout_s" not in seen  # the reply call keeps generate_reply's own default
+
+
+def test_a_grey_candidate_is_never_served_over_the_seam(tmp_path):
+    from bot.persona import load_cartridge
+    persona = load_cartridge(Path(__file__).resolve().parent.parent / "cartridges" / "frankenstein.json")
+    c = conn.boot_connector(persona, tmp_path, lambda *a: "stub reply",
+                            resolve=lambda mask, reg: ROUTE, elle_judge=ej.make_judge(ROUTE, reply_fn=StubModel("GRAY")))
+    turn_ = c.chat({"message": "I love thunderstorms at night", "persona": "Frankenstein", "register": "movie"})
+    assert c.lessons() == []
+    assert turn_["engines"]["elle_promoted"] is None
 
 
 def test_the_seam_is_unchanged_lessons_still_promoted_with_their_source(tmp_path):
@@ -247,6 +299,10 @@ def test_elle_route_resolves_savant(env):
     ("subq", "", "stub-k", "ELLE_MODEL not set"),
     ("subq", "   ", "stub-k", "ELLE_MODEL not set"),
     ("subq", "subq-savant-1.4", None, "SUBQ_API_KEY not set"),
+    ("  ", "subq-savant-1.4", "stub-k", "ELLE_PROVIDER has whitespace"),
+    (" subq", "subq-savant-1.4", "stub-k", "ELLE_PROVIDER has whitespace"),
+    ("subq", "subq savant", "stub-k", "ELLE_MODEL has whitespace"),
+    ("subq", " subq-savant-1.4", "stub-k", "ELLE_MODEL has whitespace"),
 ])
 def test_elle_route_never_guesses(env, provider, model, key, missing):
     env.setenv("ELLE_PROVIDER", provider)
@@ -343,3 +399,33 @@ def test_the_connector_reply_still_uses_the_same_bridge(monkeypatch):
     route = Route(provider="meta", model="stub-meta", api_key="stub-key", url="")
     assert conn.model_reply_fn()(route, "hi", [], "voice", "ENGINE CONTEXT") == "stub voice reply"
     assert seen[0]["json"]["max_tokens"] == 4000
+
+
+def test_discord_boot_refuses_a_bad_route_and_passes_the_judge(tmp_path, env, capsys):
+    from bot import __main__ as bm
+    env.setenv("DISCORD_TOKEN", "stub-token")
+    env.setenv("META_MODEL_API_KEY", "stub-meta-key")
+    env.setenv("CARTRIDGE", "cartridges/frankenstein.json")
+    env.setenv("DATA_DIR", str(tmp_path))
+    env.setenv("LOG_FILE", str(tmp_path / "bot.log"))
+    env.setattr("bot.config.load_dotenv", lambda _p: None)
+    env.setenv("ELLE_PROVIDER", "carrier-pigeon")
+    assert bm.main(["--dry-run"]) == 2
+    assert "ELLE route error: ELLE_PROVIDER must be one of" in capsys.readouterr().err
+    env.setenv("ELLE_PROVIDER", "subq")
+    env.setenv("ELLE_MODEL", "subq-savant-1.4")
+    env.setenv("SUBQ_API_KEY", "stub-subq-key")
+    seen = {}
+    real = bm.boot_arche
+
+    def spy(persona, data_dir, logger, elle_judge=None):
+        seen["judge"] = elle_judge
+        return real(persona, data_dir, logger, elle_judge=elle_judge)
+
+    env.setattr(bm, "boot_arche", spy)
+    assert bm.main(["--dry-run"]) == 0
+    assert callable(seen["judge"])
+    env.delenv("ELLE_PROVIDER")
+    assert bm.main(["--dry-run"]) == 0
+    assert seen["judge"] is None
+    assert ej.RULES_ONLY_WARNING in capsys.readouterr().err

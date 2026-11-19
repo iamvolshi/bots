@@ -121,6 +121,10 @@ class ElleLesson:
     verdict: str | None = None
 
 
+# Judgment calls one derive() may make. The rest of the new candidates
+# stay unjudged (and unknown) and are judged on later turns.
+MAX_JUDGMENTS_PER_CALL = 3
+
 # Verdicts that make a lesson. A logged entry with no verdict predates
 # judgment (or ran rules-only): it was a lesson by construction.
 _LEARNED = (None, "concluded")
@@ -217,6 +221,7 @@ class ElleEngine:
                 )
         new: list[str] = []
         tried: set[str] = set()  # one judgment per candidate per call
+        judged = 0
         for text, rule in candidates:
             key = text.lower()
             if key in self._known or key in tried:
@@ -230,12 +235,19 @@ class ElleEngine:
                 new.append(text)
                 self._write(ElleLesson(text=text, day=day, tick=tick, source=source))
                 continue
+            # At most MAX_JUDGMENTS_PER_CALL calls per turn; the rest wait,
+            # unjudged and unknown, for the next turn.
+            if judged >= MAX_JUDGMENTS_PER_CALL:
+                break
+            judged += 1
             try:
                 verdict = self._judge(text, rule)
             except Exception as exc:  # the call gave no verdict
                 # Unjudged: not a lesson, not known; judged again next turn.
-                logging.getLogger("elle").warning("ELLE judgment failed, candidate left unjudged: %s", exc)
-                continue
+                # The model is failing: the other candidates wait for the
+                # next turn too, so one turn pays for one failed call.
+                logging.getLogger("elle").warning("ELLE judgment failed; this turn's candidates stay unjudged: %s", exc)
+                break
             self._known.add(key)
             if verdict == "CONCLUDED":
                 self._lessons.append(text)

@@ -40,6 +40,10 @@ SYSTEM_PROMPT = (
 
 # The verdict is a few tokens; this is room for the reasoning before it.
 JUDGMENT_MAX_TOKENS = 2000
+# A judgment that takes longer gives no verdict (the candidate is judged
+# again next turn). Short, because the Discord bot waits on it inside its
+# event loop: a long wait there stalls the gateway heartbeat.
+JUDGMENT_TIMEOUT_S = 20.0
 
 CONCLUDED = "CONCLUDED"
 REJECTED = "REJECTED"
@@ -76,7 +80,7 @@ def make_judge(route: Route, reply_fn: ReplyFn | None = None) -> Judge:
     if reply_fn is None:
         from ..model import sync_reply_fn
 
-        reply_fn = sync_reply_fn(max_tokens=JUDGMENT_MAX_TOKENS)
+        reply_fn = sync_reply_fn(max_tokens=JUDGMENT_MAX_TOKENS, timeout_s=JUDGMENT_TIMEOUT_S)
 
     def judge(text: str, rule: str) -> str:
         try:
@@ -90,14 +94,18 @@ def make_judge(route: Route, reply_fn: ReplyFn | None = None) -> Judge:
     return judge
 
 
+# The one warning both boots give when the ELLE route is unset.
+RULES_ONLY_WARNING = "ELLE_PROVIDER not set: ELLE runs rules-only (no judgment call)"
+
+
 def judge_from_env(logger: logging.Logger | None = None) -> Judge | None:
-    """The judge on the configured ELLE route, or None (rules-only ELLE,
-    with a warning naming ELLE_PROVIDER). A set but bad route raises
+    """The judge on the configured ELLE route, or None (rules-only ELLE:
+    the caller warns with RULES_ONLY_WARNING). A set but bad route raises
     ConfigError: never judge on a guessed route."""
     route = elle_route()
-    log = logger or logging.getLogger("elle")
     if route is None:
-        log.warning("ELLE_PROVIDER not set: ELLE runs rules-only (no judgment call)")
         return None
-    log.info("ELLE judgment route: provider=%s model=%s", route.provider, route.model)
+    (logger or logging.getLogger("elle")).info(
+        "ELLE judgment route: provider=%s model=%s", route.provider, route.model,
+    )
     return make_judge(route)

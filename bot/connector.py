@@ -631,14 +631,14 @@ def main(argv: list[str] | None = None) -> int:
 
     # ELLE's judgment route (config.elle_route): unset runs rules-only with
     # a warning; a set but bad route stops the boot, naming the setting.
-    from .engines.elle_judgment import judge_from_env
+    from .engines.elle_judgment import RULES_ONLY_WARNING, judge_from_env
     try:
         elle_judge = judge_from_env(logger)
     except ConfigError as exc:
         print(f"ELLE route error: {exc}", file=sys.stderr)
         return 2
     if elle_judge is None:
-        print("warning: ELLE_PROVIDER not set: ELLE runs rules-only (no judgment call)", file=sys.stderr, flush=True)
+        print(f"warning: {RULES_ONLY_WARNING}", file=sys.stderr, flush=True)
 
     # The record is checked first: a tampered record exits 3 before
     # anything else is set up.

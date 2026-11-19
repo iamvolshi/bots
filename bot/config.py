@@ -237,16 +237,22 @@ def elle_route() -> Route | None:
     """The route ELLE's judgment call runs on, or None when ELLE_PROVIDER
     is unset (rules-only ELLE). A set but bad route is a ConfigError naming
     the setting: an unknown provider, a missing or blank model, a missing key."""
-    provider = _env("ELLE_PROVIDER").lower()
-    if not provider:
+    raw_provider = os.environ.get("ELLE_PROVIDER")
+    if raw_provider is None or raw_provider == "":
         return None
+    # Set but blank, or padded: refused, never read as unset or trimmed into a guess.
+    if raw_provider != raw_provider.strip() or not raw_provider.strip():
+        raise ConfigError(f"ELLE_PROVIDER has whitespace: {raw_provider!r}")
+    provider = raw_provider.lower()
     if provider not in PROVIDERS:
         raise ConfigError(
             f"ELLE_PROVIDER must be one of {', '.join(PROVIDERS)}, got {provider!r}"
         )
-    model = _env("ELLE_MODEL")
-    if not model:
+    model = os.environ.get("ELLE_MODEL", "")
+    if not model.strip():
         raise ConfigError("ELLE_MODEL not set (ELLE's judgment model is never guessed)")
+    if any(ch.isspace() for ch in model):
+        raise ConfigError(f"ELLE_MODEL has whitespace: {model!r}")
     return route_for(provider, model)
 
 def load_config(env_path: Path | None = None) -> Config:

@@ -46,12 +46,15 @@ def main(argv: list[str] | None = None) -> int:
 
     # ELLE's judgment route: unset runs rules-only (a warning); a set but
     # bad route stops the boot, naming the setting.
-    from .engines.elle_judgment import judge_from_env
+    from .engines.elle_judgment import RULES_ONLY_WARNING, judge_from_env
     try:
         elle_judge = judge_from_env(logger)
     except ConfigError as exc:
         print(f"ELLE route error: {exc}", file=sys.stderr)
         return 2
+    if elle_judge is None:
+        print(f"warning: {RULES_ONLY_WARNING}", file=sys.stderr, flush=True)
+        logger.warning(RULES_ONLY_WARNING)
 
     try:
         boot = boot_arche(

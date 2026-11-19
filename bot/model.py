@@ -192,7 +192,7 @@ async def generate_reply(
     return text
 
 
-def sync_reply_fn(max_tokens: int | None = None):
+def sync_reply_fn(max_tokens: int | None = None, timeout_s: float | None = None):
     """The one sync bridge to `generate_reply`: a function
     (route, user_text, history, system_prompt, engine_context) -> reply
     that runs the async call to completion. The connector's reply call
@@ -203,7 +203,8 @@ def sync_reply_fn(max_tokens: int | None = None):
     loop (the Discord bot records replies from its event loop), a second
     `asyncio.run` there is refused, so the call runs to completion on a
     worker thread with its own loop instead. That worker blocks the caller
-    until it answers, bounded by generate_reply's timeout.
+    until it answers, bounded by `timeout_s` (None: generate_reply's own
+    default).
     """
     import asyncio
     import concurrent.futures
@@ -217,6 +218,7 @@ def sync_reply_fn(max_tokens: int | None = None):
                     user_text=user_text, history=history,
                     system_prompt=system_prompt, engine_context=engine_context,
                     max_tokens=max_tokens,
+                    **({} if timeout_s is None else {"timeout_s": timeout_s}),
                 )
             )
 
