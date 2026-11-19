@@ -48,6 +48,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Callable
 
 from .elle import ElleEngine
 from .erie import ErieResult, ErieRetriever
@@ -157,6 +158,8 @@ class EngineLoop:
     """
 
     data_dir: Path
+    # ELLE's judgment (engines/elle_judgment.py): None runs ELLE rules-only.
+    elle_judge: Callable[[str, str], str] | None = None
     tempe: TempeSocket = field(init=False)
     katie: KatieKernel = field(init=False)
     erie: ErieRetriever = field(init=False)
@@ -168,7 +171,7 @@ class EngineLoop:
         self.tempe = TempeSocket(state_path=self.data_dir / "tempe-state.json")
         self.katie = KatieKernel(data_dir=self.data_dir)
         self.erie = ErieRetriever()
-        self.elle = ElleEngine(log_path=self.data_dir / "elle-lessons.jsonl")
+        self.elle = ElleEngine(log_path=self.data_dir / "elle-lessons.jsonl", judge=self.elle_judge)
 
     # -- lifecycle ---------------------------------------------------
 

@@ -224,6 +224,31 @@ def register_route(register: str) -> Route:
         return route_for(provider, model)
     raise ConfigError(f"register must be one of {', '.join(REGISTERS)}, got {register!r}")
 
+
+# ELLE's judgment route: the model that judges each new lesson candidate
+# (CONCLUDED / REJECTED / GRAY) before it becomes a lesson. Config, not
+# code, like the register routes.
+#   ELLE_PROVIDER  one of PROVIDERS. Unset: ELLE runs rules-only (no
+#                  judgment call), and boot warns. Never guessed.
+#   ELLE_MODEL     REQUIRED once ELLE_PROVIDER is set. Never guessed.
+
+
+def elle_route() -> Route | None:
+    """The route ELLE's judgment call runs on, or None when ELLE_PROVIDER
+    is unset (rules-only ELLE). A set but bad route is a ConfigError naming
+    the setting: an unknown provider, a missing or blank model, a missing key."""
+    provider = _env("ELLE_PROVIDER").lower()
+    if not provider:
+        return None
+    if provider not in PROVIDERS:
+        raise ConfigError(
+            f"ELLE_PROVIDER must be one of {', '.join(PROVIDERS)}, got {provider!r}"
+        )
+    model = _env("ELLE_MODEL")
+    if not model:
+        raise ConfigError("ELLE_MODEL not set (ELLE's judgment model is never guessed)")
+    return route_for(provider, model)
+
 def load_config(env_path: Path | None = None) -> Config:
     """Load and validate configuration. Raises ConfigError with a
     plain-language message; callers print it and exit cleanly."""

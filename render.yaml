@@ -34,3 +34,9 @@ services:
         sync: false
       - key: NVIDIA_API_KEY
         sync: false
+      # ELLE's judgment route (config.elle_route): not secrets, so plain rows.
+      # The key is SUBQ_API_KEY above. Unset ELLE_PROVIDER = ELLE rules-only.
+      - key: ELLE_PROVIDER
+        value: subq
+      - key: ELLE_MODEL
+        value: subq-savant-1.4

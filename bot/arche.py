@@ -60,14 +60,16 @@ class ArcheBoot:
 
 
 def boot_arche(
-    persona: Persona, data_dir: Path, logger: logging.Logger
+    persona: Persona, data_dir: Path, logger: logging.Logger,
+    elle_judge=None,
 ) -> ArcheBoot:
     """Boot ARCHE once: cartridge in, live loop out.
 
     Raises KatieError if the K-record fails verification — fail
     closed, never boot on a tampered record.
     """
-    loop = EngineLoop(data_dir=data_dir)
+    # `elle_judge`: ELLE's judgment (engines/elle_judgment.py); None runs rules-only.
+    loop = EngineLoop(data_dir=data_dir, elle_judge=elle_judge)
     resume = loop.boot()
     boot = ArcheBoot(
         persona=persona, loop=loop, resume=resume, data_dir=data_dir

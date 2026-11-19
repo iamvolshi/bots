@@ -28,18 +28,30 @@ matters here: lessons derived from history, labelled derived,
 appended separately, never applied to the record. The real ELLE's
 judgment step — a CognitiveProvider whose reply is mapped by a
 keyword ladder (REJECTED -> discard, CONCLUDED -> form Rule) — is
-a SOCKET here, not wired: the provider socket is the bot's model
-call (bot/model.py generate_reply). v1 derive() runs the
-deterministic rules only and never calls the model; no Rule ever
-forms from a model judgment in v1, and none is claimed.
+wired here (2026-11-19, engines/elle_judgment.py): with an ELLE
+route configured, every NEW candidate the rules derive is judged by
+the model before it becomes a lesson:
+- CONCLUDED: it becomes a lesson, exactly as before, logged with
+  "verdict": "concluded".
+- REJECTED: discarded, never a lesson; logged "rejected" so it is
+  known and never derived or judged again.
+- GRAY: held, never a lesson; logged "gray", known, never injected.
+  It stays grey: re-judgment and maturity are the real ELLE's slow
+  path, not built here.
+- A failed call: the candidate stays unjudged (not appended, not
+  known) and is derived and judged again on the next turn.
+With no ELLE route (ELLE_PROVIDER unset) derive() runs the rules
+only and appends every new candidate, as v1 did.
 """
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 from ..known_persons import BOT_NAMES, KNOWN_MEMBERS, KNOWN_PERSONS
 
@@ -104,13 +116,27 @@ class ElleLesson:
     day: int
     tick: int
     source: str = "explicit"
+    # The judgment's verdict ("concluded" / "rejected" / "gray"), or None
+    # for a lesson no judgment ran on (rules-only, or an explicit lesson).
+    verdict: str | None = None
+
+
+# Verdicts that make a lesson. A logged entry with no verdict predates
+# judgment (or ran rules-only): it was a lesson by construction.
+_LEARNED = (None, "concluded")
 
 
 class ElleEngine:
     """ELLE learning-loop port. Append-only, derived only."""
 
-    def __init__(self, log_path: Path | None = None) -> None:
+    def __init__(
+        self, log_path: Path | None = None,
+        judge: Callable[[str, str], str] | None = None,
+    ) -> None:
+        """`judge(text, rule)` returns CONCLUDED / REJECTED / GRAY or raises
+        (elle_judgment.make_judge); None runs the rules only."""
         self._log_path = log_path
+        self._judge = judge
         self._lessons: list[str] = []
         self._known: set[str] = set()
         if log_path is not None and log_path.is_file():
@@ -120,9 +146,13 @@ class ElleEngine:
                 except ValueError:
                     continue
                 text = str(entry.get("text", ""))
-                if text:
+                if not text:
+                    continue
+                # Every judged candidate is known (never judged again);
+                # only a concluded one (or one from before judgment) is a lesson.
+                self._known.add(text.lower())
+                if entry.get("verdict") in _LEARNED:
                     self._lessons.append(text)
-                    self._known.add(text.lower())
 
     def derive(
         self, *, history: list[dict], day: int, tick: int,
@@ -186,17 +216,40 @@ class ElleEngine:
                      "repetition")
                 )
         new: list[str] = []
+        tried: set[str] = set()  # one judgment per candidate per call
         for text, rule in candidates:
-            if text.lower() in self._known:
+            key = text.lower()
+            if key in self._known or key in tried:
                 continue
-            self._known.add(text.lower())
-            self._lessons.append(text)
-            new.append(text)
-            self._write(ElleLesson(text=text, day=day, tick=tick, source=f"derived:{rule}"))
+            tried.add(key)
+            source = f"derived:{rule}"
+            if self._judge is None:
+                # Rules-only ELLE: every new candidate is a lesson, as in v1.
+                self._known.add(key)
+                self._lessons.append(text)
+                new.append(text)
+                self._write(ElleLesson(text=text, day=day, tick=tick, source=source))
+                continue
+            try:
+                verdict = self._judge(text, rule)
+            except Exception as exc:  # the call gave no verdict
+                # Unjudged: not a lesson, not known; judged again next turn.
+                logging.getLogger("elle").warning("ELLE judgment failed, candidate left unjudged: %s", exc)
+                continue
+            self._known.add(key)
+            if verdict == "CONCLUDED":
+                self._lessons.append(text)
+                new.append(text)
+                self._write(ElleLesson(text=text, day=day, tick=tick, source=source, verdict="concluded"))
+            elif verdict == "REJECTED":
+                self._write(ElleLesson(text=text, day=day, tick=tick, source=source, verdict="rejected"))
+            else:
+                self._write(ElleLesson(text=text, day=day, tick=tick, source=source, verdict="gray"))
         return new
 
     def lessons(self) -> list[str]:
-        """Lessons derived so far (loaded from disk + this run)."""
+        """Lessons derived so far (loaded from disk + this run): concluded
+        ones only; rejected and grey candidates are never lessons."""
         return list(self._lessons)
 
     def append_lesson(self, lesson: ElleLesson) -> None:
@@ -211,16 +264,16 @@ class ElleEngine:
         if self._log_path is None:
             return
         self._log_path.parent.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(
-            {
-                "text": lesson.text,
-                "day": lesson.day,
-                "tick": lesson.tick,
-                "source": lesson.source,
-                "kind": "derived",
-            },
-            sort_keys=True,
-        )
+        row = {
+            "text": lesson.text,
+            "day": lesson.day,
+            "tick": lesson.tick,
+            "source": lesson.source,
+            "kind": "derived",
+        }
+        if lesson.verdict is not None:
+            row["verdict"] = lesson.verdict
+        line = json.dumps(row, sort_keys=True)
         with self._log_path.open("a", encoding="utf-8") as fh:
             fh.write(line + "\n")
 

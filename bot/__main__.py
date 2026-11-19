@@ -44,9 +44,19 @@ def main(argv: list[str] | None = None) -> int:
         config = replace(config, log_file=config.log_file.parent / f"{persona.slug}-bot.log")
     logger = setup_logging(config.log_file)
 
+    # ELLE's judgment route: unset runs rules-only (a warning); a set but
+    # bad route stops the boot, naming the setting.
+    from .engines.elle_judgment import judge_from_env
+    try:
+        elle_judge = judge_from_env(logger)
+    except ConfigError as exc:
+        print(f"ELLE route error: {exc}", file=sys.stderr)
+        return 2
+
     try:
         boot = boot_arche(
-            persona, config.data_dir / persona.slug, logger
+            persona, config.data_dir / persona.slug, logger,
+            elle_judge=elle_judge,
         )
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)

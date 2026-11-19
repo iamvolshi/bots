@@ -68,6 +68,7 @@ async def generate_reply(
     system_prompt: str | None = None,
     engine_context: str | None = None,
     timeout_s: float = 60.0,
+    max_tokens: int | None = None,
 ) -> str:
     """Return one short reply, or raise ModelError.
 
@@ -80,6 +81,9 @@ async def generate_reply(
     if it were the first. The user text is the Discord message only
     — no other user data is sent to the model.
     """
+    # `max_tokens`: None keeps the per-provider default below. A reasoning
+    # model's reasoning bills inside the cap, so a call that must reason
+    # before a short answer (ELLE's judgment) passes a larger one.
     if provider == "openrouter":
         url = OPENROUTER_URL
         headers = {
@@ -145,7 +149,9 @@ async def generate_reply(
         # short Book reply, 2026-11-17), so a 300 cap can leave an empty
         # answer. They get the larger budget, and so does NVIDIA's
         # reasoning-capable Nemotron (added 2026-11-18).
-        "max_tokens": 4000 if provider in ("meta", "mercury", "nvidia") else DEFAULT_MAX_TOKENS,
+        "max_tokens": max_tokens if max_tokens is not None else (
+            4000 if provider in ("meta", "mercury", "nvidia") else DEFAULT_MAX_TOKENS
+        ),
         # SubQ Savant accepts only temperature 1: 0.7 got a live HTTP 400
         # "'temperature' must be 1." (Elara, Render, 2026-11-18).
         "temperature": 1 if provider == "subq" else 0.7,
@@ -184,3 +190,41 @@ async def generate_reply(
     if not text:
         raise ModelError("model returned an empty reply")
     return text
+
+
+def sync_reply_fn(max_tokens: int | None = None):
+    """The one sync bridge to `generate_reply`: a function
+    (route, user_text, history, system_prompt, engine_context) -> reply
+    that runs the async call to completion. The connector's reply call
+    and ELLE's judgment call both go through it.
+
+    With no event loop running in this thread (the connector's HTTP
+    handler threads) it is `asyncio.run`. Called from inside a running
+    loop (the Discord bot records replies from its event loop), a second
+    `asyncio.run` there is refused, so the call runs to completion on a
+    worker thread with its own loop instead. That worker blocks the caller
+    until it answers, bounded by generate_reply's timeout.
+    """
+    import asyncio
+    import concurrent.futures
+
+    def reply(route, user_text: str, history: list, system_prompt: str, engine_context: str) -> str:
+        def run() -> str:
+            return asyncio.run(
+                generate_reply(
+                    provider=route.provider, model=route.model,
+                    api_key=route.api_key, meta_url=route.url,
+                    user_text=user_text, history=history,
+                    system_prompt=system_prompt, engine_context=engine_context,
+                    max_tokens=max_tokens,
+                )
+            )
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return run()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(run).result()
+
+    return reply

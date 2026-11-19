@@ -66,7 +66,6 @@ so reads wait while a /chat model call runs.
 """
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -575,32 +574,25 @@ def make_handler(
 
 
 def model_reply_fn() -> ReplyFn:
-    """The real model call: model.generate_reply on the turn's route."""
-    from .model import generate_reply
+    """The real model call: model.generate_reply on the turn's route,
+    through the one sync bridge (model.sync_reply_fn)."""
+    from .model import sync_reply_fn
 
-    def reply(route: Route, user_text: str, history: list, system_prompt: str, engine_context: str) -> str:
-        return asyncio.run(
-            generate_reply(
-                provider=route.provider, model=route.model,
-                api_key=route.api_key, meta_url=route.url,
-                user_text=user_text, history=history,
-                system_prompt=system_prompt, engine_context=engine_context,
-            )
-        )
-
-    return reply
+    return sync_reply_fn()
 
 
 def boot_connector(
     masks: Persona | tuple[Persona, ...] | list[Persona], data_dir: Path, reply_fn: ReplyFn,
     logger: logging.Logger | None = None,
     resolve: Resolver = default_resolve,
+    elle_judge: Callable[[str, str], str] | None = None,
 ) -> Connector:
     """Boot ONE loop on `data_dir` for all `masks`. The loop holds no
-    voice. Raises KatieError on a tampered record: fail closed."""
+    voice. `elle_judge` judges ELLE's lesson candidates (None: rules-only).
+    Raises KatieError on a tampered record: fail closed."""
     masks = (masks,) if isinstance(masks, Persona) else tuple(masks)
     log = logger or logging.getLogger("connector")
-    loop = EngineLoop(data_dir=data_dir)
+    loop = EngineLoop(data_dir=data_dir, elle_judge=elle_judge)
     resume = loop.boot()
     log.info(
         "entity boot: masks=%s kid=%s turns=%d lessons=%d chain=%s",
@@ -637,10 +629,21 @@ def main(argv: list[str] | None = None) -> int:
     def no_model(*_args: object) -> str:
         raise RuntimeError("model not configured")
 
+    # ELLE's judgment route (config.elle_route): unset runs rules-only with
+    # a warning; a set but bad route stops the boot, naming the setting.
+    from .engines.elle_judgment import judge_from_env
+    try:
+        elle_judge = judge_from_env(logger)
+    except ConfigError as exc:
+        print(f"ELLE route error: {exc}", file=sys.stderr)
+        return 2
+    if elle_judge is None:
+        print("warning: ELLE_PROVIDER not set: ELLE runs rules-only (no judgment call)", file=sys.stderr, flush=True)
+
     # The record is checked first: a tampered record exits 3 before
     # anything else is set up.
     try:
-        connector = boot_connector(masks, data_dir, no_model, logger)
+        connector = boot_connector(masks, data_dir, no_model, logger, elle_judge=elle_judge)
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3
