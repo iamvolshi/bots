@@ -429,3 +429,19 @@ def test_discord_boot_refuses_a_bad_route_and_passes_the_judge(tmp_path, env, ca
     assert bm.main(["--dry-run"]) == 0
     assert seen["judge"] is None
     assert ej.RULES_ONLY_WARNING in capsys.readouterr().err
+
+
+def test_slow_judgments_stop_at_the_turns_time_budget(tmp_path, monkeypatch):
+    from bot.engines import elle as elle_mod
+    clock = {"now": 0.0}
+    monkeypatch.setattr(elle_mod.time, "monotonic", lambda: clock["now"])
+
+    def slow(route, user_text, history, system_prompt, engine_context):
+        clock["now"] += 15.0  # each call takes 15s on the fake clock
+        return "CONCLUDED"
+
+    engine = ElleEngine(log_path=tmp_path / "l.jsonl", judge=ej.make_judge(ROUTE, reply_fn=slow))
+    likes = [{"role": "user", "content": f"I love topic{i}", "author_name": SPEAKER} for i in range(3)]
+    # 0s: judge one (to 15s); 15s < 20s: judge two (to 30s); 30s: budget spent, stop.
+    assert len(engine.derive(history=likes, day=1, tick=1)) == 2
+    assert elle_mod.JUDGMENT_BUDGET_S == 20.0

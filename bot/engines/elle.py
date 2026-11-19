@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
@@ -124,6 +125,10 @@ class ElleLesson:
 # Judgment calls one derive() may make. The rest of the new candidates
 # stay unjudged (and unknown) and are judged on later turns.
 MAX_JUDGMENTS_PER_CALL = 3
+# Seconds of judging one derive() may start new calls in. With the 20s
+# judgment timeout a turn waits at most about twice this (the Discord bot
+# waits on it inside its event loop).
+JUDGMENT_BUDGET_S = 20.0
 
 # Verdicts that make a lesson. A logged entry with no verdict predates
 # judgment (or ran rules-only): it was a lesson by construction.
@@ -222,6 +227,7 @@ class ElleEngine:
         new: list[str] = []
         tried: set[str] = set()  # one judgment per candidate per call
         judged = 0
+        started = time.monotonic()
         for text, rule in candidates:
             key = text.lower()
             if key in self._known or key in tried:
@@ -237,7 +243,7 @@ class ElleEngine:
                 continue
             # At most MAX_JUDGMENTS_PER_CALL calls per turn; the rest wait,
             # unjudged and unknown, for the next turn.
-            if judged >= MAX_JUDGMENTS_PER_CALL:
+            if judged >= MAX_JUDGMENTS_PER_CALL or time.monotonic() - started >= JUDGMENT_BUDGET_S:
                 break
             judged += 1
             try:
