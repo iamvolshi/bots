@@ -196,6 +196,24 @@ def test_young_frankenstein_routes_and_serves_its_own_model(tmp_path, env):
         server.server_close()
 
 
+@pytest.mark.parametrize(
+    "provider, model, missing",
+    [
+        ("", "", "YOUNG_FRANKENSTEIN_PROVIDER not set"),
+        ("meta", "", "YOUNG_FRANKENSTEIN_MODEL not set"),
+        ("meta", "   ", "YOUNG_FRANKENSTEIN_MODEL not set"),
+        ("carrier-pigeon", "stub-id", "MODEL_PROVIDER must be one of"),
+    ],
+)
+def test_young_frankenstein_register_route_never_guesses(env, provider, model, missing):
+    from bot.config import register_route
+    env.setenv("META_MODEL_API_KEY", "stub-meta-key")
+    env.setenv("YOUNG_FRANKENSTEIN_PROVIDER", provider)
+    env.setenv("YOUNG_FRANKENSTEIN_MODEL", model)
+    with pytest.raises(ConfigError, match=missing):
+        register_route("young-frankenstein")
+
+
 def test_mask_route_needs_a_register(env):
     with pytest.raises(ConfigError, match="needs a register"):
         mask_seam.mask_route(MASKS[0], None)
@@ -301,14 +319,15 @@ def test_connector_main_ignores_cartridge_and_boots_the_entity(tmp_path, env, ca
 
 
 def test_main_warns_about_old_per_persona_records(tmp_path, env, capsys):
-    (tmp_path / "frankenstein").mkdir()
-    (tmp_path / "frankenstein" / "k-record.jsonl").write_text("", encoding="utf-8")
+    for slug in ("frankenstein", "elara"):  # a cut mask's old record is flagged too
+        (tmp_path / slug).mkdir()
+        (tmp_path / slug / "k-record.jsonl").write_text("", encoding="utf-8")
     env.setenv("DATA_DIR", str(tmp_path))
     env.setenv("PORT", "not-a-port")
     env.setattr(conn, "load_dotenv", lambda _p: None)
     assert conn.main([]) == 2
     err = capsys.readouterr().err
-    assert "per-persona records" in err and "frankenstein" in err
+    assert "per-persona records" in err and "frankenstein" in err and "elara" in err
 
 
 def test_discord_bot_path_still_reads_cartridge(tmp_path, env):

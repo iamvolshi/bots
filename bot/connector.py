@@ -81,9 +81,6 @@ from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import ConfigError, Route, load_dotenv, REGISTERS
-
-# How a register is named in an error a person reads.
-REGISTER_LABELS = {"book": "Book", "movie": "Movie", "young-frankenstein": "Young Frankenstein"}
 from .engines import EngineLoop
 from .engines.erie import ErieResult
 from .engines.katie import KatieError, KatieRecord
@@ -91,6 +88,8 @@ from .persona import Persona
 from . import hosting
 from . import masks as mask_seam
 
+# How a register is named in an error a person reads.
+REGISTER_LABELS = {"book": "Book", "movie": "Movie", "young-frankenstein": "Young Frankenstein"}
 # The seam's number for the one booted kernel (see the KID note above).
 CONNECTOR_KID = 1
 # The loop keys turns by channel; HTTP turns go in this one.
@@ -328,7 +327,8 @@ class Connector:
         try:
             route = self.resolve(mask, register)
         except ConfigError as exc:
-            what = f"{REGISTER_LABELS.get(register, register)} is not configured" if register else f"{mask.name} is not configured"
+            label = REGISTER_LABELS.get(register, register) if register else mask.name
+            what = f"{label} is not configured"
             raise ConnectorError(
                 503, f"{what}: {exc}", persona=mask.name, register=register, missing_config=str(exc),
             ) from None
@@ -625,7 +625,7 @@ def main(argv: list[str] | None = None) -> int:
     # Records from before the shared entity (one dir per persona) are not
     # loaded: say so once, never silently start empty over them.
     if not (data_dir / "k-record.jsonl").is_file():
-        old = [m.slug for m in masks if (base_dir / m.slug / "k-record.jsonl").is_file()]
+        old = [s for s in mask_seam.LEGACY_SLUGS if (base_dir / s / "k-record.jsonl").is_file()]
         if old:
             print(
                 f"warning: {', '.join(str(base_dir / s) for s in old)} hold per-persona "

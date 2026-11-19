@@ -31,6 +31,9 @@ from .persona import Persona, load_cartridge
 MASK_CARTRIDGES = ("frankenstein.json",)
 # The one shared data dir under DATA_DIR: the entity's, not a persona's.
 ENTITY_DIR = "entity"
+# The per-persona data dirs from before the shared entity, including the
+# cut masks: their records are not loaded, and boot says so.
+LEGACY_SLUGS = ("frankenstein", "elara", "archetron")
 
 
 def load_masks(cartridge_dir: Path) -> tuple[Persona, ...]:
