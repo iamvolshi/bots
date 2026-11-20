@@ -52,7 +52,9 @@ from typing import Callable
 
 from .elle import ElleEngine
 from .erie import ErieResult, ErieRetriever
-from .katie import KatieError, KatieKernel, KatieRecord
+from .katie import (
+    SOURCE_SUBJECT_PREFIXES, SUBJECT_TURN, KatieError, KatieKernel, KatieRecord,
+)
 from .tempe import TempeSocket, TempeStamp
 from ..known_persons import identity_block, known_persons_text
 
@@ -225,6 +227,19 @@ class EngineLoop:
     # -- per-message loop --------------------------------------------
 
     def _pool(self, channel_id: int | None = None) -> list[dict]:
+        """ERIE's pool: turns plus source texts (the novel), record order.
+
+        Source records ride every channel's pool. Turn history
+        (katie.turns) stays turns only.
+        """
+        records = [
+            e for e in self.katie.entries()
+            if e.subject.startswith(SOURCE_SUBJECT_PREFIXES)
+            or (
+                e.subject == SUBJECT_TURN
+                and (channel_id is None or e.channel_id == channel_id)
+            )
+        ]
         return [
             {
                 "content": t.content,
@@ -234,7 +249,7 @@ class EngineLoop:
                 "event_id": t.event_id,
                 "author_name": t.author_name,
             }
-            for t in self.katie.turns(channel_id)
+            for t in records
             if t.content
         ]
 
