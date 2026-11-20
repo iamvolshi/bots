@@ -23,7 +23,7 @@ services:
       - key: CONNECTOR_HOST
         value: 0.0.0.0
       - key: CONNECTOR_ALLOW_ORIGINS
-        value: https://hackenstein.netlify.app
+        value: https://hackenstein.netlify.app,https://iamvolshi.github.io
       - key: META_MODEL_API_KEY
         sync: false
       - key: INCEPTION_API_KEY
