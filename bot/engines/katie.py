@@ -80,7 +80,8 @@ STATE_REVOKED = "REVOKED"
 SUBJECT_TURN = "turn"
 SUBJECT_SESSION = "session"
 SUBJECT_REGRADE = "regrade"
-
+# Source texts ERIE retrieves alongside turns (seeds/frankenstein/).
+SOURCE_SUBJECT_PREFIXES = ("frankenstein-letter-", "frankenstein-chapter-")
 
 class KatieError(Exception):
     """KATIE refused: no KID, a tampered chain, or a bad record."""
@@ -424,6 +425,34 @@ class KatieKernel:
             supersedes=prior.event_id if prior is not None else None,
         )
 
+    def register_source(
+        self,
+        *,
+        stamp: TempeStamp,
+        subject: str,
+        content: str,
+        author_name: str,
+        reason: str,
+        evidence: list[str],
+        channel_id: int = 0,
+    ) -> KatieRecord:
+        """Register one source text (e.g. a novel chapter), minted now.
+
+        Same append path as a turn: hash-chained, never backdated.
+        """
+        return self._append(
+            stamp=stamp,
+            subject=subject,
+            state=STATE_WILD,
+            reason=reason,
+            channel_id=channel_id,
+            role="",
+            content=content,
+            author_name=author_name,
+            authority=DEFAULT_AUTHORITY,
+            evidence=list(evidence),
+        )
+
     def register_session(
         self, *, stamp: TempeStamp, reason: str, channel_id: int = 0
     ) -> KatieRecord:
@@ -477,3 +506,10 @@ class KatieKernel:
 
     def sessions(self) -> list[KatieRecord]:
         return [e for e in self._entries if e.subject == SUBJECT_SESSION]
+
+    def sources(self) -> list[KatieRecord]:
+        """Source texts (the novel's letters and chapters), record order."""
+        return [
+            e for e in self._entries
+            if e.subject.startswith(SOURCE_SUBJECT_PREFIXES)
+        ]

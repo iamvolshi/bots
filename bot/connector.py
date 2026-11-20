@@ -70,6 +70,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -581,6 +582,28 @@ def model_reply_fn() -> ReplyFn:
     return sync_reply_fn()
 
 
+# The novel seed (scripts/ingest_frankenstein.py): copied into an empty
+# live data dir on boot. The record files must travel together; the tick
+# file keeps TEMPE moving forward past the seeded chapters.
+SEED_DIR = Path(__file__).resolve().parent.parent / "seeds" / "frankenstein"
+SEED_FILES = ("k-record.jsonl", "katie-state.json", "tempe-state.json")
+
+
+def seed_live_record(data_dir: Path, seed_dir: Path = SEED_DIR) -> bool:
+    """Copy the seed in when the live record is missing. True if copied.
+
+    A live record is never overwritten. A partial seed copies nothing.
+    """
+    if (data_dir / "k-record.jsonl").exists():
+        return False
+    if not all((seed_dir / name).is_file() for name in SEED_FILES):
+        return False
+    data_dir.mkdir(parents=True, exist_ok=True)
+    for name in SEED_FILES:
+        shutil.copyfile(seed_dir / name, data_dir / name)
+    return True
+
+
 def boot_connector(
     masks: Persona | tuple[Persona, ...] | list[Persona], data_dir: Path, reply_fn: ReplyFn,
     logger: logging.Logger | None = None,
@@ -625,6 +648,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"records that the shared entity ({data_dir}) does not load",
                 file=sys.stderr, flush=True,
             )
+    if seed_live_record(data_dir):
+        print(f"k-record seeded from {SEED_DIR} into {data_dir}", flush=True)
 
     def no_model(*_args: object) -> str:
         raise RuntimeError("model not configured")
