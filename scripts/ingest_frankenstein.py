@@ -106,11 +106,6 @@ def split_novel(body: str) -> list[dict]:
     heads = list(_HEADING.finditer(body))
     chunks: list[dict] = []
     letters = chapters = 0
-    expected_volume_starts = []
-    run = 0
-    for count in VOLUME_CHAPTERS:
-        expected_volume_starts.append(run + 1)
-        run += count
     for i, head in enumerate(heads):
         stop = heads[i + 1].start() if i + 1 < len(heads) else len(body)
         text = body[head.start(): stop]
