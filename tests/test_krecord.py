@@ -48,7 +48,8 @@ def test_round_trip_boot_interact_exit_restart_resume(tmp_path):
         loop1, 111, "I love prog rock, Rush especially",
         "Noted. Rush it is.",
     )
-    assert ctx1.record.kid == kid1
+    assert ctx1.record.kid != kid1  # the turn's own KID
+    assert loop1.katie.kid_number(ctx1.record.kid) == 1
     assert ctx1.stamp.tick == 0
     _exchange(loop1, 111, "what else is on today?", "Not much. You?")
 
@@ -63,7 +64,7 @@ def test_round_trip_boot_interact_exit_restart_resume(tmp_path):
         trigger="reply", author_id=DARREN, author_name="Darren",
     )
     assert probe.erie.found is True
-    assert probe.erie.hits[0].kid == kid1
+    assert probe.erie.hits[0].kid == ctx1.record.kid
     assert "Rush" in probe.erie.hits[0].text
 
     # Snapshot the record file, then exit-append and stop.

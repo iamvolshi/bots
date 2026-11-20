@@ -20,7 +20,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bot import connector as conn
 from bot.connector import (
-    CONNECTOR_KID,
+    LEGACY_KID,
     boot_connector,
     is_live_at,
     make_handler,
@@ -107,7 +107,9 @@ def test_chat_shape_and_records_two_turns(served):
     katie = turn["engines"]["katie"]
     recs = records(c)
     assert [k["entry_id"] for k in katie] == [r.event_id for r in recs]
-    assert all(k["kid"] == CONNECTOR_KID and k["seated"] for k in katie)
+    # Each turn is a thing with its own KID number, in birth order.
+    assert [k["kid"] for k in katie] == [1, 2]
+    assert all(k["seated"] for k in katie)
     assert [r.role for r in recs] == ["user", "assistant"]
 
 
@@ -148,9 +150,9 @@ def test_entries_match_the_loops_own_parse(served):
     assert status == 200
     recs = records(c)
     assert len(entries) == len(recs) == 4
-    for entry, rec in zip(entries, recs):
+    for number, (entry, rec) in enumerate(zip(entries, recs), 1):
         assert set(entry) == ENTRY_KEYS
-        assert entry == map_entry(rec)
+        assert entry == map_entry(rec, number)  # thing-KIDs 1-4, birth order
 
 
 def test_belief_pool_rule(served):
@@ -182,18 +184,51 @@ def test_is_live_at_bounds():
 def test_chain_and_kidmap(served):
     c, base = served
     call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
+    recs = records(c)
     status, kidmap = call(base, "/kidmap")
     assert status == 200
-    assert kidmap == {str(CONNECTOR_KID): c.loop.katie.kid.tag}
-    assert len(kidmap["1"]) == 32
-    status, chain = call(base, f"/chain?kid={CONNECTOR_KID}&subject=turn")
+    # The full map, number -> tag: one KID per thing, the kernel's not in it.
+    assert kidmap == {"1": recs[0].kid, "2": recs[1].kid}
+    assert all(len(tag) == 32 for tag in kidmap.values())
+    assert c.loop.katie.kid.tag not in kidmap.values()
+    # /chain is per thing: KID 2 is the reply turn.
+    status, chain = call(base, "/chain?kid=2&subject=turn")
     assert status == 200
-    assert [e["id"] for e in chain] == [r.event_id for r in records(c)]
-    assert call(base, f"/chain?kid={CONNECTOR_KID}&subject=nothing")[1] == []
-    status, body = call(base, "/chain?kid=2&subject=turn")
-    assert status == 404 and body["served_kid"] == CONNECTOR_KID
+    assert [e["id"] for e in chain] == [recs[1].event_id]
+    assert chain[0]["kid"] == 2
+    assert call(base, "/chain?kid=1&subject=nothing")[1] == []
+    status, body = call(base, "/chain?kid=3&subject=turn")
+    assert status == 404 and body["known_kids"] == 2
+    assert call(base, "/chain?kid=0&subject=turn")[0] == 404
     assert call(base, "/chain?kid=x&subject=turn")[0] == 400
-    assert call(base, f"/chain?kid={CONNECTOR_KID}")[0] == 400
+    assert call(base, "/chain?kid=1")[0] == 400
+
+
+def test_chain_carries_a_things_regrades(served):
+    c, base = served
+    call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
+    first = records(c)[0]
+    with c.lock:
+        regrade = c.loop.katie.regrade(
+            stamp=c.loop.tempe.stamp(), event_id=first.event_id,
+            authority=7, reason="checked",
+        )
+    status, chain = call(base, "/chain?kid=1&subject=turn")
+    assert status == 200
+    assert [e["id"] for e in chain] == [first.event_id, regrade.event_id]
+    assert [e["kid"] for e in chain] == [1, 3]  # the regrade is a thing too
+
+
+def test_kidmap_numbers_survive_restart(tmp_path):
+    persona = load_cartridge(REPO / "cartridges" / "archetron.json")
+    data = tmp_path / persona.slug
+    c = boot_connector(persona, data, fake_reply, resolve=fake_resolve)
+    c.chat({"message": "first", "persona": "ARCHETRON"})
+    before = c.kidmap()
+    entries = c.entries()
+    again = boot_connector(persona, data, fake_reply, resolve=fake_resolve)
+    assert again.kidmap() == before and len(before) == 2
+    assert again.entries() == entries
 
 
 def test_record_by_booted_account(served):
@@ -335,9 +370,11 @@ def test_entry_mapping_fields(served):
     c, base = served
     call(base, "/chat", {"message": "first", "persona": "ARCHETRON"})
     rec = records(c)[0]
-    entry = map_entry(rec)
+    entry = map_entry(rec, c.loop.katie.kid_number(rec.kid))
     assert entry["id"] == rec.event_id
-    assert entry["kid"] == CONNECTOR_KID
+    assert entry["kid"] == 1
+    assert map_entry(records(c)[1], 2)["kid"] == 2
+    assert map_entry(rec, None)["kid"] == LEGACY_KID  # a legacy line
     assert entry["evidence"] == "Audit UI"  # [author_name], joined
     assert entry["k_time"] == "" and entry["e_time"] == ""
     assert entry["pool"] == "0"
@@ -356,8 +393,8 @@ def test_evidence_join_and_empty():
     }
     two = KatieRecord.from_line(json.dumps({**base, "evidence": ["a", "b"]}))
     none = KatieRecord.from_line(json.dumps({**base, "evidence": []}))
-    assert map_entry(two)["evidence"] == "a, b"
-    assert map_entry(none)["evidence"] == ""
+    assert map_entry(two, 1)["evidence"] == "a, b"
+    assert map_entry(none, 1)["evidence"] == ""
 
 
 # -- fail closed -----------------------------------------------------

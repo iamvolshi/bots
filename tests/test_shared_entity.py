@@ -231,9 +231,10 @@ def test_turns_from_all_three_voices_share_one_record(entity):
         chat(base, "Frankenstein", f"from {register}", register=register)
     st, entries = call(base, "/entries")
     assert st == 200 and len(entries) == 6
-    assert {e["kid"] for e in entries} == {1}  # one kernel
-    _, chain = call(base, "/chain?kid=1&subject=turn")
-    assert [e["id"] for e in chain] == [e["id"] for e in entries]
+    # One record, one KID per thing: six turns, numbers 1-6.
+    assert [e["kid"] for e in entries] == [1, 2, 3, 4, 5, 6]
+    _, chain = call(base, "/chain?kid=4&subject=turn")
+    assert [e["id"] for e in chain] == [entries[3]["id"]]
     st, record = call(base, "/record/frankenstein")
     assert st == 200 and sum(len(v) for v in record["fields"].values()) == 6
     for slug in ("elara", "archetron", "igor"):

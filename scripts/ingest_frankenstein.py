@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from bot.engines.katie import KatieKernel  # noqa: E402
+from bot.engines.katie import KIDMAP_FILE, KatieKernel  # noqa: E402
 from bot.engines.tempe import TempeSocket  # noqa: E402
 
 EBOOK = "41445"
@@ -40,8 +40,9 @@ CANONICAL_URL = "https://www.gutenberg.org/files/41445/41445-8.txt"
 MIRROR_URL = "https://gutenberg.pglaf.org/4/1/4/4/41445/41445-0.txt"
 SEED_DIR = ROOT / "seeds" / "frankenstein"
 # The files the connector copies in on boot. tempe-state.json carries
-# the tick on, so the first live turn stamps after the last chapter.
-SEED_FILES = ("k-record.jsonl", "katie-state.json", "tempe-state.json")
+# the tick on, so the first live turn stamps after the last chapter;
+# kidmap.jsonl registers each chapter's own KID (numbers 1-27).
+SEED_FILES = ("k-record.jsonl", "katie-state.json", "tempe-state.json", KIDMAP_FILE)
 
 EXPECTED_CHUNKS = 27
 VOLUME_CHAPTERS = (7, 9, 7)  # 1818: Vol. I, II, III
@@ -200,6 +201,13 @@ def ingest(chunks: list[dict], work_dir: Path) -> str:
         raise IngestError("fresh boot read the chunks out of order")
     if fresh.kid.tag != kid.tag:
         raise IngestError("fresh boot minted a different KID")
+    # One chunk, one thing, one KID: numbers 1-27 in birth order, none
+    # of them the kernel's own KID.
+    numbers = [fresh.kid_number(e.kid) for e in fresh.entries()]
+    if numbers != list(range(1, EXPECTED_CHUNKS + 1)):
+        raise IngestError(f"chapter KIDs are not 1-{EXPECTED_CHUNKS}: {numbers}")
+    if any(e.kid == kid.tag for e in fresh.entries()):
+        raise IngestError("a chunk carries the kernel's KID")
     print(f"verified: {detail}")
     return kid.tag
 

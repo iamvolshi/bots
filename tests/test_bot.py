@@ -164,7 +164,9 @@ def test_katie_registers_turn_with_real_kid_and_trust(tmp_path):
         stamp=TempeSocket().stamp(), channel_id=123, role="user",
         content="hello", author_name="Darren", trigger="reply",
     )
-    assert record.kid == kid.tag
+    # The turn is a thing: its own KID, number 1. Not the kernel's KID.
+    assert len(record.kid) == 32 and record.kid != kid.tag
+    assert kernel.kid_number(record.kid) == 1
     assert record.authority == 5
     assert abs(record.trust - 5 / 9) < 1e-9
     assert record.k_start == 0
@@ -174,7 +176,7 @@ def test_katie_registers_turn_with_real_kid_and_trust(tmp_path):
     lines = (tmp_path / "k-record.jsonl").read_text().splitlines()
     assert len(lines) == 1
     logged = json.loads(lines[0])
-    assert logged["kid"] == kid.tag
+    assert logged["kid"] == record.kid
     assert logged["content"] == "hello"
     assert logged["entry_hash"] == record.entry_hash
 
@@ -249,7 +251,8 @@ def test_engine_loop_runs_in_order_with_real_kid(tmp_path):
         author_id=1500742985783050280,
         author_name="Darren",
     )
-    assert ctx.record.kid == resume.kid
+    assert ctx.record.kid != resume.kid  # a thing-KID, not the kernel's
+    assert loop.katie.kid_number(ctx.record.kid) == 1
     assert len(ctx.record.kid) == 32
     assert ctx.stamp.tick == 0
     assert ctx.erie.found is False  # nothing recorded yet: cannot-answer

@@ -14,8 +14,8 @@ pagination:
     POST /ask                   ERIE retrieval
     GET  /entries               the whole record, record order
     GET  /belief-pool?at=<ms>   entries live at that moment
-    GET  /chain?kid=&subject=   one subject's entries, record order
-    GET  /kidmap                KID handle -> KID tag
+    GET  /chain?kid=&subject=   one thing (KID N) and its regrades
+    GET  /kidmap                every thing-KID: number -> tag
     GET  /models                the live register -> provider/model map
     GET  /health                ok + the served mask slug (hosting)
 
@@ -48,9 +48,13 @@ Limits, said plainly:
 - POST /update is not served. The app's live adapter keeps its
   typed error for it.
 - No reply links: the loop marks no spans in its replies.
-- KID: the seam wants a number, the loop has one 32-char tag per
-  kernel. The connector names the booted kernel 1 and serves the
-  real tag as its label in /kidmap. One kernel, one handle.
+- KID: every entry is a thing with its own KID, minted at its birth
+  (katie.py, per-thing KIDs). The seam wants a number: the kernel's
+  kidmap numbers thing-KIDs from 1 in birth order, and /kidmap serves
+  that map (number -> tag) verbatim. The kernel's own KID is the
+  recorder's identity and takes no number. A legacy line (written
+  before per-thing KIDs, carrying the kernel's tag) is served as KID 0:
+  no number was ever minted for it.
 
 Loopback by default, public by opt-in (bot/hosting.py): CONNECTOR_HOST
 (default 127.0.0.1) is the bind address, PORT (else CONNECTOR_PORT, else
@@ -83,7 +87,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .config import ConfigError, Route, load_dotenv, REGISTERS
 from .engines import EngineLoop
 from .engines.erie import ErieResult
-from .engines.katie import KatieError, KatieRecord
+from .engines.katie import KIDMAP_FILE, SUBJECT_REGRADE, KatieError, KatieRecord
 from .persona import Persona
 from . import hosting
 from . import masks as mask_seam
@@ -91,8 +95,8 @@ from . import masks as mask_seam
 # How a register is named in an error a person reads.
 REGISTER_LABELS = {"book": "Book", "movie": "Movie", "young-frankenstein": "Young Frankenstein"}
 
-# The seam's number for the one booted kernel (see the KID note above).
-CONNECTOR_KID = 1
+# The number served for a legacy line that has no thing-KID (KID note above).
+LEGACY_KID = 0
 # The loop keys turns by channel; HTTP turns go in this one.
 CONNECTOR_CHANNEL_ID = 1
 # Who the loop records as the speaker of an HTTP turn.
@@ -125,11 +129,15 @@ def _iso(unix_seconds: int) -> str:
     )
 
 
-def map_entry(record: KatieRecord) -> dict:
-    """One loop KatieRecord as one seam Entry (mapping table, notes.md)."""
+def map_entry(record: KatieRecord, kid_number: int | None) -> dict:
+    """One loop KatieRecord as one seam Entry (mapping table, notes.md).
+
+    `kid_number` is the record's thing-KID number from the kernel's
+    kidmap (None: a legacy line, served as LEGACY_KID).
+    """
     return {
         "id": record.event_id,
-        "kid": CONNECTOR_KID,
+        "kid": LEGACY_KID if kid_number is None else kid_number,
         "subject": record.subject,
         "state": record.state,
         "authority": record.authority,
@@ -215,24 +223,38 @@ class Connector:
 
     # -- record reads ------------------------------------------------
 
+    def _map(self, record: KatieRecord) -> dict:
+        return map_entry(record, self.loop.katie.kid_number(record.kid))
+
+    def _kid_of(self, record: KatieRecord) -> int:
+        number = self.loop.katie.kid_number(record.kid)
+        return LEGACY_KID if number is None else number
+
     def entries(self) -> list[dict]:
-        return [map_entry(r) for r in self.loop.katie.entries()]
+        return [self._map(r) for r in self.loop.katie.entries()]
 
     def belief_pool(self, at_ms: int) -> list[dict]:
         return [
-            map_entry(r) for r in self.loop.katie.entries()
+            self._map(r) for r in self.loop.katie.entries()
             if is_live_at(r, at_ms)
         ]
 
     def chain(self, kid: int, subject: str) -> list[dict]:
+        """Thing KID `kid` (when its subject is `subject`), then the
+        regrades that supersede it, record order."""
         self._known_kid(kid)
-        return [
-            map_entry(r) for r in self.loop.katie.entries()
-            if r.subject == subject
+        tag = self.loop.katie.kidmap()[kid]
+        entries = self.loop.katie.entries()
+        thing = next((r for r in entries if r.kid == tag), None)
+        if thing is None or thing.subject != subject:
+            return []
+        return [self._map(thing)] + [
+            self._map(r) for r in entries if r.supersedes == thing.event_id
+            and r.subject == SUBJECT_REGRADE
         ]
 
     def kidmap(self) -> dict:
-        return {str(CONNECTOR_KID): self.kid_tag}
+        return {str(n): tag for n, tag in self.loop.katie.kidmap().items()}
 
     def record(self, account_id: str) -> dict:
         # One shared record: every mask's account reads the same one.
@@ -245,16 +267,17 @@ class Connector:
             )
         fields: dict[str, list[dict]] = {}
         for r in self.loop.katie.entries():
-            fields.setdefault(r.subject, []).append(map_entry(r))
+            fields.setdefault(r.subject, []).append(self._map(r))
         return {"account_id": account_id, "fields": fields}
 
     def _known_kid(self, kid: int) -> None:
-        if kid != CONNECTOR_KID:
+        known = len(self.loop.katie.kidmap())
+        if not 1 <= kid <= known:
             raise ConnectorError(
                 404,
-                f"no KID {kid}: this connector serves one kernel, KID "
-                f"{CONNECTOR_KID} ({self.kid_tag})",
-                served_kid=CONNECTOR_KID,
+                f"no KID {kid}: this record's thing-KIDs are 1-{known}"
+                if known else f"no KID {kid}: this record has no thing-KIDs yet",
+                known_kids=known,
             )
 
     # -- lessons -----------------------------------------------------
@@ -385,7 +408,7 @@ class Connector:
                 },
                 "katie": [
                     {
-                        "kid": CONNECTOR_KID,
+                        "kid": self._kid_of(r),
                         "subject": r.subject,
                         "entry_id": r.event_id,
                         "seated": True,
@@ -586,7 +609,7 @@ def model_reply_fn() -> ReplyFn:
 # live data dir on boot. The record files must travel together; the tick
 # file keeps TEMPE moving forward past the seeded chapters.
 SEED_DIR = Path(__file__).resolve().parent.parent / "seeds" / "frankenstein"
-SEED_FILES = ("k-record.jsonl", "katie-state.json", "tempe-state.json")
+SEED_FILES = ("k-record.jsonl", "katie-state.json", "tempe-state.json", KIDMAP_FILE)
 
 
 def seed_live_record(data_dir: Path, seed_dir: Path = SEED_DIR) -> bool:
@@ -690,7 +713,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         f"connector serving masks={','.join(m.name for m in masks)} "
         f"accounts={','.join(connector.slugs)} (one shared entity) "
-        f"kid={CONNECTOR_KID}:{connector.kid_tag} data={data_dir} "
+        f"recorder={connector.kid_tag} things={len(connector.loop.katie.kidmap())} "
+        f"data={data_dir} "
         f"at {hosting.display_url(host, server.server_address[1])}",
         flush=True,
     )

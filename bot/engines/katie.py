@@ -54,7 +54,21 @@ model as engine context for the persona's own replies.
 
 Birth: one KID per persona kernel, minted once at first boot and
 persisted in katie-state.json. A restart loads the same KID — the
-kernel is reborn only if its state file is gone.
+kernel is reborn only if its state file is gone. That KID is the
+RECORDER's identity. It is not stamped on entries.
+
+Per-thing KIDs (Darren, 2026-11-20): every entry is a thing, and every
+thing gets its own KID at birth. _append mints one (KID.mint at the
+stamp's tick), registers it in kidmap.jsonl FIRST, then writes the
+entry carrying that tag. The kidmap is the kernel's registry: line N
+(from 1) is thing-KID number N, in birth order. The kernel's own KID
+takes no number. On load, every entry's kid must be the next KID in
+the kidmap; a kid the kidmap does not hold refuses the boot.
+
+Legacy: records written before per-thing KIDs carry the kernel's own
+tag on every line and have no kidmap. Those lines still load (they
+cannot be re-tagged without breaking the chain), but only as a
+prefix: once a per-thing line appears, the kernel's tag refuses.
 """
 from __future__ import annotations
 
@@ -80,6 +94,8 @@ STATE_REVOKED = "REVOKED"
 SUBJECT_TURN = "turn"
 SUBJECT_SESSION = "session"
 SUBJECT_REGRADE = "regrade"
+# The thing-KID registry, beside the record: one line per KID, birth order.
+KIDMAP_FILE = "kidmap.jsonl"
 # Source texts ERIE retrieves alongside turns (seeds/frankenstein/).
 SOURCE_SUBJECT_PREFIXES = ("frankenstein-letter-", "frankenstein-chapter-")
 
@@ -166,6 +182,9 @@ class KatieKernel:
     _next_k: int = 0
     _prev_hash: str = GENESIS_HASH
     _entries: list[KatieRecord] = field(default_factory=list)
+    # Thing-KID registry: index i holds the tag of KID number i + 1.
+    _kidmap: list[str] = field(default_factory=list)
+    _kid_numbers: dict[str, int] = field(default_factory=dict)
 
     @property
     def state_path(self) -> Path:
@@ -174,6 +193,10 @@ class KatieKernel:
     @property
     def record_path(self) -> Path:
         return self.data_dir / "k-record.jsonl"
+
+    @property
+    def kidmap_path(self) -> Path:
+        return self.data_dir / KIDMAP_FILE
 
     @property
     def born(self) -> bool:
@@ -201,6 +224,7 @@ class KatieKernel:
             self.kid = KID.mint(birth_tick=birth_tick)
             self._next_k = 0
             self._save_state()
+        self._load_kidmap()
         self._load_chain()
         return self.kid
 
@@ -222,6 +246,49 @@ class KatieKernel:
             encoding="utf-8",
         )
         tmp.replace(self.state_path)
+
+    def _load_kidmap(self) -> None:
+        """Read the thing-KID registry. A torn last line is dropped."""
+        self._kidmap = []
+        self._kid_numbers = {}
+        if not self.kidmap_path.is_file():
+            return
+        lines = self.kidmap_path.read_text(encoding="utf-8").splitlines()
+        for index, line in enumerate(lines):
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                number, tag = int(row["number"]), str(row["tag"])
+            except (ValueError, KeyError, TypeError):
+                if index == len(lines) - 1:
+                    continue  # torn tail: crash mid-mint
+                raise KatieError(f"kidmap line {index}: unreadable")
+            if number != len(self._kidmap) + 1 or tag in self._kid_numbers:
+                raise KatieError(
+                    f"kidmap line {index}: KID {number} out of birth order"
+                )
+            self._kidmap.append(tag)
+            self._kid_numbers[tag] = number
+
+    def _check_kid(self, index: int, record: KatieRecord, things: int) -> int:
+        """The entry's kid must be the next thing-KID (or a legacy line).
+
+        Returns how many thing-KIDs the record has used so far.
+        """
+        if things < len(self._kidmap) and record.kid == self._kidmap[things]:
+            return things + 1
+        if record.kid == self.kid.tag and things == 0:
+            return 0  # legacy: written before per-thing KIDs
+        if record.kid in self._kid_numbers:
+            raise KatieError(
+                f"k-record line {index}: KID "
+                f"{self._kid_numbers[record.kid]} out of birth order"
+            )
+        raise KatieError(
+            f"k-record line {index}: kid mismatch "
+            f"(not a KID this kernel minted)"
+        )
 
     def _load_chain(self) -> None:
         """Read the chain back; verify hashes + k contiguity.
@@ -245,13 +312,10 @@ class KatieKernel:
                 torn += 1  # torn tail: crash mid-append, not tampering
                 continue
             lines.append(line)
+        things = 0
         for index, line in enumerate(lines):
             record = KatieRecord.from_line(line)
-            if record.kid != self.kid.tag:
-                raise KatieError(
-                    f"k-record line {index}: kid mismatch "
-                    f"(record belongs to another kernel)"
-                )
+            things = self._check_kid(index, record, things)
             if record.k_start != index:
                 raise KatieError(
                     f"k-record line {index}: k_start {record.k_start} "
@@ -287,6 +351,16 @@ class KatieKernel:
             self._entries.append(record)
             self._prev_hash = record.entry_hash
         self._next_k = len(self._entries)
+        if things < len(self._kidmap):
+            # Minted, but the entry never landed (crash between the
+            # kidmap write and the record write): that thing was never
+            # born. Drop the dangling registrations.
+            self._kidmap = self._kidmap[:things]
+            self._kid_numbers = {t: i + 1 for i, t in enumerate(self._kidmap)}
+            self.kidmap_path.write_text(
+                "".join(self._kidmap_line(i + 1, t) for i, t in enumerate(self._kidmap)),
+                encoding="utf-8",
+            )
         if torn:
             # Rewrite is NOT allowed for entries — but a torn tail
             # was never a complete entry. Drop it by truncating
@@ -349,8 +423,9 @@ class KatieKernel:
         evidence = list(evidence or [])
         k_start = self._next_k
         tek_t = int(time.time())
+        thing_kid = self._mint_thing_kid(stamp.tick)
         entry_hash = hash_entry(
-            kid=self.kid.tag,
+            kid=thing_kid,
             subject=subject,
             state=state,
             authority=authority,
@@ -368,7 +443,7 @@ class KatieKernel:
         )
         record = KatieRecord(
             event_id=new_event_id(),
-            kid=self.kid.tag,
+            kid=thing_kid,
             subject=subject,
             state=state,
             authority=authority,
@@ -398,6 +473,31 @@ class KatieKernel:
         self._next_k += 1
         self._save_state()
         return record
+
+    @staticmethod
+    def _kidmap_line(number: int, tag: str) -> str:
+        return json.dumps({"number": number, "tag": tag}, sort_keys=True) + "\n"
+
+    def _mint_thing_kid(self, birth_tick: int) -> str:
+        """Mint a KID for the thing being born; register it first."""
+        while True:
+            tag = KID.mint(birth_tick=birth_tick).tag
+            if tag not in self._kid_numbers and tag != self.kid.tag:
+                break
+        number = len(self._kidmap) + 1
+        with self.kidmap_path.open("a", encoding="utf-8") as fh:
+            fh.write(self._kidmap_line(number, tag))
+        self._kidmap.append(tag)
+        self._kid_numbers[tag] = number
+        return tag
+
+    def kid_number(self, tag: str) -> int | None:
+        """A thing-KID's number (from 1), or None (legacy / unknown)."""
+        return self._kid_numbers.get(tag)
+
+    def kidmap(self) -> dict[int, str]:
+        """Every thing-KID this kernel minted: number -> tag."""
+        return {i + 1: tag for i, tag in enumerate(self._kidmap)}
 
     def register_turn(
         self,
