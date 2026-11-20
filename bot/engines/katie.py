@@ -253,7 +253,8 @@ class KatieKernel:
         self._kid_numbers = {}
         if not self.kidmap_path.is_file():
             return
-        lines = self.kidmap_path.read_text(encoding="utf-8").splitlines()
+        raw = self.kidmap_path.read_text(encoding="utf-8")
+        lines = raw.splitlines()
         for index, line in enumerate(lines):
             if not line.strip():
                 continue
@@ -270,6 +271,21 @@ class KatieKernel:
                 )
             self._kidmap.append(tag)
             self._kid_numbers[tag] = number
+        if raw and (len(self._kidmap) != len([l for l in lines if l.strip()])
+                    or not raw.endswith("\n")):
+            # A torn tail (crash mid-mint) was dropped: rewrite the file
+            # from the parsed lines, so the next mint does not append
+            # onto the torn bytes.
+            self._write_kidmap()
+
+    def _write_kidmap(self) -> None:
+        """Rewrite the kidmap file from memory (repair only, never a renumber)."""
+        tmp = self.kidmap_path.with_suffix(".tmp")
+        tmp.write_text(
+            "".join(self._kidmap_line(i + 1, t) for i, t in enumerate(self._kidmap)),
+            encoding="utf-8",
+        )
+        tmp.replace(self.kidmap_path)
 
     def _check_kid(self, index: int, record: KatieRecord, things: int) -> int:
         """The entry's kid must be the next thing-KID (or a legacy line).
@@ -357,10 +373,7 @@ class KatieKernel:
             # born. Drop the dangling registrations.
             self._kidmap = self._kidmap[:things]
             self._kid_numbers = {t: i + 1 for i, t in enumerate(self._kidmap)}
-            self.kidmap_path.write_text(
-                "".join(self._kidmap_line(i + 1, t) for i, t in enumerate(self._kidmap)),
-                encoding="utf-8",
-            )
+            self._write_kidmap()
         if torn:
             # Rewrite is NOT allowed for entries — but a torn tail
             # was never a complete entry. Drop it by truncating
@@ -466,8 +479,16 @@ class KatieKernel:
             content=content,
             supersedes=supersedes,
         )
-        with self.record_path.open("a", encoding="utf-8") as fh:
-            fh.write(record.to_line() + "\n")
+        try:
+            with self.record_path.open("a", encoding="utf-8") as fh:
+                fh.write(record.to_line() + "\n")
+        except OSError:
+            # The entry was not born: its KID goes back unused, so the
+            # next thing takes this number and the load order holds.
+            self._kidmap.pop()
+            del self._kid_numbers[thing_kid]
+            self._write_kidmap()
+            raise
         self._entries.append(record)
         self._prev_hash = entry_hash
         self._next_k += 1

@@ -181,3 +181,68 @@ def test_connector_serves_per_thing_numbers_from_the_seed(tmp_path):
     chain = c.chain(16 + 4, "frankenstein-chapter-16")  # letters are 1-4
     assert [e["subject"] for e in chain] == ["frankenstein-chapter-16"]
     assert chain[0]["kid"] == 20
+
+
+# -- crash recovery (review round 1) -------------------------------------------------
+
+
+def test_a_torn_kidmap_tail_is_repaired_before_the_next_mint(tmp_path):
+    katie, tempe = born(tmp_path)
+    turn(katie, tempe, "hi")
+    path = tmp_path / "k" / KIDMAP_FILE
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write('{"number": 2, "ta')  # crash mid-mint
+    again = KatieKernel(data_dir=tmp_path / "k")
+    again.boot(birth_tick=0)
+    tempe2 = TempeSocket(state_path=tmp_path / "k" / "tempe-state.json")
+    a, b = turn(again, tempe2, "two"), turn(again, tempe2, "three")
+    third = KatieKernel(data_dir=tmp_path / "k")
+    third.boot(birth_tick=0)  # boots: no torn bytes left mid-file
+    assert [third.kid_number(e.kid) for e in third.entries()] == [1, 2, 3]
+    assert third.kidmap()[2] == a.kid and third.kidmap()[3] == b.kid
+
+
+def test_a_failed_record_write_gives_its_kid_back(tmp_path, monkeypatch):
+    katie, tempe = born(tmp_path)
+    turn(katie, tempe, "one")
+    real_open = Path.open
+
+    def failing_open(self, *args, **kwargs):
+        if self.name == "k-record.jsonl":
+            raise OSError("disk full")
+        return real_open(self, *args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "open", failing_open)
+        with pytest.raises(OSError, match="disk full"):
+            turn(katie, tempe, "lost")
+    assert len(katie.kidmap()) == 1
+    nxt = turn(katie, tempe, "two")
+    assert katie.kid_number(nxt.kid) == 2
+    again = KatieKernel(data_dir=tmp_path / "k")
+    again.boot(birth_tick=0)
+    assert [again.kid_number(e.kid) for e in again.entries()] == [1, 2]
+
+
+def test_legacy_lines_are_reachable_as_kid_0(tmp_path, monkeypatch):
+    persona = conn.mask_seam.load_masks(ROOT / "cartridges")
+    data = tmp_path / "entity"
+    loop = EngineLoop(data_dir=data)
+    loop.boot()
+    with monkeypatch.context() as m:
+        m.setattr(KatieKernel, "_mint_thing_kid", lambda self, _tick: self.kid.tag)
+        turn(loop.katie, loop.tempe, "old")
+    turn(loop.katie, loop.tempe, "new")
+    c = conn.boot_connector(persona, data, lambda *a: "unused")
+    assert [e["kid"] for e in c.entries()] == [0, 1]
+    assert [e["kid"] for e in c.chain(0, "turn")] == [0]
+    assert [e["kid"] for e in c.chain(1, "turn")] == [1]
+
+
+def test_kid_0_is_unknown_without_legacy_lines(tmp_path):
+    data = tmp_path / "entity"
+    conn.seed_live_record(data)
+    c = conn.boot_connector(conn.mask_seam.load_masks(ROOT / "cartridges"), data,
+                            lambda *a: "unused")
+    with pytest.raises(conn.ConnectorError):
+        c.chain(0, "turn")

@@ -241,10 +241,17 @@ class Connector:
 
     def chain(self, kid: int, subject: str) -> list[dict]:
         """Thing KID `kid` (when its subject is `subject`), then the
-        regrades that supersede it, record order."""
+        regrades that directly supersede it, record order. A regrade of
+        a regrade is that regrade's own chain (one hop per call).
+        KID 0 (legacy lines, no thing-KID) is that subject's legacy lines."""
         self._known_kid(kid)
-        tag = self.loop.katie.kidmap()[kid]
         entries = self.loop.katie.entries()
+        if kid == LEGACY_KID:
+            return [
+                self._map(r) for r in entries
+                if r.subject == subject and self.loop.katie.kid_number(r.kid) is None
+            ]
+        tag = self.loop.katie.kidmap()[kid]
         thing = next((r for r in entries if r.kid == tag), None)
         if thing is None or thing.subject != subject:
             return []
@@ -272,6 +279,10 @@ class Connector:
 
     def _known_kid(self, kid: int) -> None:
         known = len(self.loop.katie.kidmap())
+        if kid == LEGACY_KID and any(
+            self.loop.katie.kid_number(r.kid) is None for r in self.loop.katie.entries()
+        ):
+            return
         if not 1 <= kid <= known:
             raise ConnectorError(
                 404,
