@@ -56,6 +56,7 @@ from .katie import (
     SOURCE_SUBJECT_PREFIXES, SUBJECT_TURN, KatieError, KatieKernel, KatieRecord,
 )
 from .tempe import TempeSocket, TempeStamp
+from . import engine_block
 from ..known_persons import identity_block, known_persons_text
 
 
@@ -89,13 +90,24 @@ class EngineContext:
     self_name: str = ""
     self_description: str = ""
     addressee_names: tuple[str, ...] = ()
+    # The KID number of this message (KATIE's kidmap); None = a legacy line.
+    kid_number: int | None = None
+    # KATIE's facts about each ERIE hit, by event id (KID number, subject, authority).
+    hit_meta: dict[str, engine_block.HitMeta] = field(default_factory=dict)
+
+    def erie_text(self) -> str:
+        """The ERIE section exactly as it goes into the model (POST /chat
+        returns it as the ERIE injection; nothing else of the prompt)."""
+        return engine_block.erie_text(self.erie, self.record.content, self.hit_meta)
 
     def to_text(self) -> str:
-        """Plain-language engine block, sent as a system message."""
-        lines = [
-            "ENGINE CONTEXT — this is the machine talking about itself, "
-            "not a persona line:",
-        ]
+        """The engine block, as laws (engine_block.py), sent as a system message.
+
+        Darren's rule (2026-11-11): no bot prints a full KID or event
+        id in chat. The block names a KID by its number and never
+        carries a full tag or event id, so the model cannot echo one.
+        """
+        lines = [engine_block.HEAD]
         if self.self_name:
             lines.append(
                 identity_block(
@@ -106,48 +118,24 @@ class EngineContext:
                     addressee_names=self.addressee_names,
                 )
             )
+        lines.append(engine_block.ARCHE_LAW)
         lines.append(
-            f"TEMPE: today is absolute day {self.stamp.absolute_day} "
-            f"(year {self.stamp.year}, day {self.stamp.day_index + 1} of "
-            f"{self.stamp.year_length}"
-            + (" — the remainder day, day 365" if self.stamp.is_remainder_day else "")
-            + f"). Tick {self.stamp.tick}. The day is the only constant.",
+            engine_block.tempe_text(
+                absolute_day=self.stamp.absolute_day,
+                year=self.stamp.year,
+                day_of_year=self.stamp.day_index + 1,
+                year_length=self.stamp.year_length,
+                remainder_day=self.stamp.is_remainder_day,
+                tick=self.stamp.tick,
+            )
         )
-        # Darren's rule (2026-11-11): no bot prints a full KID or
-        # event id in chat. The model parrots this block —
-        # ARCHETRON echoed the full KID and event id verbatim in
-        # #volvabard at 19:58 ET — so the block itself carries
-        # only the first 6 characters of each. The model cannot
-        # echo what it never sees; the full ids stay in the
-        # record and the log, never in the prompt.
         lines.append(
-            "KATIE: this message is registered as event "
-            f"{self.record.event_id[:6]}..., KID {self.record.kid[:6]}..., "
-            f"trust {self.record.trust:.2f} (ungraded midpoint in v1). "
-            "The record is append-only; nothing here rewrites it."
+            engine_block.katie_text(self.kid_number, self.record.kid, self.record.authority)
         )
         lines.append(known_persons_text())
-        if self.erie.found:
-            lines.append(
-                "ERIE: from the durable K-record, with provenance: "
-                + "; ".join(
-                    f"[day {h.day}, tick {h.tick}] {h.text[:120]}"
-                    for h in self.erie.hits
-                )
-            )
-        else:
-            lines.append(
-                "ERIE: no record of this in the K-record. "
-                "Say so if asked — do not invent one."
-            )
-        if self.lessons:
-            lines.append(
-                "ELLE (derived lessons, not record): "
-                + "; ".join(self.lessons)
-            )
-        else:
-            lines.append("ELLE: no derived lessons yet.")
-        return "\n".join(lines)
+        lines.append(self.erie_text())
+        lines.append(engine_block.elle_text(self.lessons))
+        return "\n\n".join(lines)
 
 
 @dataclass
@@ -279,6 +267,14 @@ class EngineLoop:
             author_name=author_name,
             trigger=trigger,
         )
+        by_event = {e.event_id: e for e in self.katie.entries()}
+        hit_meta = {
+            h.event_id: engine_block.HitMeta(
+                kid_number=self.katie.kid_number(e.kid), subject=e.subject, authority=e.authority,
+            )
+            for h in erie.hits
+            if (e := by_event.get(h.event_id)) is not None
+        }
         return EngineContext(
             stamp=stamp,
             record=record,
@@ -287,6 +283,8 @@ class EngineLoop:
             self_name=self_name,
             self_description=self_description,
             addressee_names=addressee_names,
+            kid_number=self.katie.kid_number(record.kid),
+            hit_meta=hit_meta,
         )
 
     def record_reply(
