@@ -196,3 +196,13 @@ def test_chat_returns_the_erie_injection_exactly_as_sent(tmp_path):
         assert other not in body, other
     assert sent["system_prompt"] not in body
     assert sent["engine_context"] not in body
+
+
+def test_passage_words_follow_erie_words():
+    """The passage picks sentences by ERIE's own content-word rule (a copy, so
+    erie.py stays untouched): the copy must never drift from it."""
+    from bot.engines import erie
+
+    for s in ("What did the creature ask Victor to make for him?",
+              "a female of another sex, as hideous as myself", "the and for you", "Rush 2112!"):
+        assert engine_block._content_words(s) == erie._content_words(s), s
