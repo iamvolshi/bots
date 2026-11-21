@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .erie import ErieResult, _content_words
+from .erie import ErieResult
 
 # Authority scale (L4). The record stores authority 0-9; trust = authority / 9.
 AUTHORITY_MAX = 9
@@ -28,6 +28,19 @@ MACHINE_CEILING = 8
 PASSAGE_CHARS = 700
 
 _HEADING = re.compile(r"^(?:LETTER|CHAPTER|VOL\.|PREFACE)\b[^\n]{0,30}$")
+# The same content-word rule ERIE scores with (erie.py), copied so this
+# module reads no private name and erie.py stays untouched.
+_WORD = re.compile(r"[a-z0-9]+")
+_STOPWORDS = frozenset({
+    "what", "when", "where", "which", "who", "whom", "whose", "why",
+    "how", "does", "did", "have", "has", "been", "were", "are",
+    "the", "and", "for", "you", "your", "that", "this", "with",
+    "about", "there", "here", "said", "say", "tell", "know",
+})
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in _WORD.findall(text.lower()) if w not in _STOPWORDS and len(w) > 2}
 _SENTENCE = re.compile(r"(?<=[.!?])[\"'”’)]*\s+")
 
 
@@ -41,8 +54,10 @@ class HitMeta:
 
 
 def kid_label(number: int | None, tag: str) -> str:
-    """A KID as the model may say it: its number, or the first 6 characters (L9)."""
-    return f"KID {number}" if number is not None else f"KID {tag[:6]}..."
+    """A KID as the model may say it: its number (L9). Every tag opens
+    with the same characters, so a 6-character prefix tells nothing: a
+    line with no number (written before per-thing KIDs) is named as such."""
+    return f"KID {number}" if number is not None else "an unnumbered older entry"
 
 
 def authority_label(authority: int) -> str:
@@ -101,10 +116,14 @@ ERIE_LAW = (
     "What its output means: each hit is a record of what was said, and "
     "when. It is NOT a claim that it was true. ERIE does not check the "
     "record's contents.\n"
-    "What you must do: cite every hit you use by its provenance (day, "
-    "tick, KID). Never present a hit as true, only as what was said, when. "
-    "When there are no hits, say there is no record of it; do not invent "
-    "one. Cannot-answer is a real answer."
+    "Each hit is one line: its provenance in brackets, then the record's "
+    "own words in quotes; \"...\" marks where the passage was cut.\n"
+    "What you must do: when you rely on a hit, tag it briefly in "
+    "parentheses, for example (day 20777, tick 13, KID 14). Cite only the "
+    "hits you use; never list or recite the others. Never present a hit "
+    "as true, only as what was said, when. When there are no hits, say "
+    "there is no record of it; do not invent one. Cannot-answer is a "
+    "real answer."
 )
 
 
@@ -120,15 +139,17 @@ def erie_text(erie: ErieResult, query: str, meta: dict[str, HitMeta]) -> str:
         heading, body = split_heading(hit.text)
         words, before, after = passage(body, query)
         tags = [f"day {hit.day}", f"tick {hit.tick}", kid_label(m.kid_number if m else None, hit.kid)]
+        # The subject names the thing; the record's own heading is only a
+        # label when there is no subject (an inner heading would read as a
+        # second chapter number).
         if m is not None:
             tags.append(m.subject)
-        if heading:
+        elif heading:
             tags.append(heading)
         tags.append(f"said by {hit.author_name or 'unknown speaker'}")
         if m is not None:
             tags.append(authority_label(m.authority))
-        lines.append(f"{n}. [{' | '.join(tags)}]")
-        lines.append(f'   "{"... " if before else ""}{words}{" ..." if after else ""}"')
+        lines.append(f'{n}. [{" | ".join(tags)}] "{"... " if before else ""}{words}{" ..." if after else ""}"')
     return "\n".join(lines)
 
 
@@ -183,12 +204,13 @@ def katie_text(kid_number: int | None, kid_tag: str, authority: int) -> str:
         f"{kid_label(kid_number, kid_tag)}, {authority_label(authority)}. "
         f"Authority is on a 0 to {AUTHORITY_MAX} scale. The machine's "
         f"ceiling is {MACHINE_CEILING}: opinion at 7, fact at 8. "
-        f"{AUTHORITY_MAX}, whole fact, is the user's alone. "
-        f"{AUTHORITY_MAX} (settle) and 0 (veto) override any machine state.\n"
+        f"{AUTHORITY_MAX} is whole fact. Only the user can set "
+        f"{AUTHORITY_MAX} (settle) or 0 (veto); when an entry carries one, "
+        "it overrides every machine state.\n"
         "What you must do: read every authority on that scale. Never "
         f"declare whole fact; never treat {MACHINE_CEILING} as whole fact. "
-        "Name a KID by its number (KID 12). Never print a full KID or "
-        "event id: if you must show one, the first 6 characters only."
+        "Name a KID only by its number (KID 12); if it has none, do not "
+        "name it. Never print a KID tag or an event id."
     )
 
 
@@ -197,17 +219,21 @@ ELLE_LAW = (
     "conversation. A lesson is derived, not record: ELLE never rewrites "
     "the record. A lesson stays grey, held back, until it is promoted; "
     "promoted means learned, and only learned lessons reach you. A record "
-    "under the threshold is a question for ELLE: the weight is the flag.\n"
+    "under the threshold is a question for ELLE: the weight is the flag, "
+    "so it is not a lesson yet.\n"
 )
 
 
 def elle_text(lessons: list[str]) -> str:
-    if lessons:
-        means = "What its output means: these lessons are learned (promoted):\n" + "\n".join(
-            f"- {lesson}" for lesson in lessons
+    if not lessons:
+        return (
+            ELLE_LAW + "What its output means: no lessons are learned yet.\n"
+            "What you must do: rely on no lesson; never treat a held or "
+            "under-threshold item as one."
         )
-    else:
-        means = "What its output means: no lessons are learned yet."
+    means = "What its output means: these lessons are learned (promoted):\n" + "\n".join(
+        f"- {lesson}" for lesson in lessons
+    )
     return (
         ELLE_LAW + means + "\n"
         "What you must do: apply the lessons as derived lessons, never as "

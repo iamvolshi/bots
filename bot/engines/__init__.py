@@ -267,7 +267,9 @@ class EngineLoop:
             author_name=author_name,
             trigger=trigger,
         )
-        by_event = {e.event_id: e for e in self.katie.entries()}
+        # KATIE's facts for each hit, read only when there are hits.
+        wanted = {h.event_id for h in erie.hits}
+        by_event = {e.event_id: e for e in self.katie.entries() if e.event_id in wanted} if wanted else {}
         hit_meta = {
             h.event_id: engine_block.HitMeta(
                 kid_number=self.katie.kid_number(e.kid), subject=e.subject, authority=e.authority,

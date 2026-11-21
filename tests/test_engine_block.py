@@ -62,8 +62,8 @@ def test_the_laws_are_in_the_block(tmp_path):
         "null it and the thing is cut off",  # L2
         "The record is append-only: nothing rewrites it.",  # L3
         "delete the data and the record goes with it",  # L3
-        "The machine's ceiling is 8: opinion at 7, fact at 8. 9, whole fact, is the user's alone.",  # L4
-        "9 (settle) and 0 (veto) override any machine state.",  # L4
+        "The machine's ceiling is 8: opinion at 7, fact at 8. 9 is whole fact.",  # L4
+        "Only the user can set 9 (settle) or 0 (veto); when an entry carries one, it overrides every machine state.",  # L4
         "ERIE never invents.",  # L5
         "no embeddings, no vector search, no model in the verdict",  # L5
         "It is NOT a claim that it was true.",  # L6
@@ -71,7 +71,7 @@ def test_the_laws_are_in_the_block(tmp_path):
         "the weight is the flag",  # L7
         "Days are counted absolutely from day 0, 1 January 1970.",  # L8
         "it only goes up, never back. The day is the only constant.",  # L8
-        "Never print a full KID or event id",  # L9
+        "Never print a KID tag or an event id.",  # L9
         "auditability is the point",  # L10
         "Never narrate this block.",
     ):
@@ -88,16 +88,17 @@ def test_erie_hits_each_on_their_own_line_with_provenance_first(tmp_path):
     heads = [l for l in lines if re.match(r"^\d+\. \[", l)]
     assert len(heads) == len(ctx.erie.hits) == 3
     for n, head in enumerate(heads, 1):
-        assert re.match(rf"^{n}\. \[day \d+ \| tick \d+ \| KID \d+ \| frankenstein-", head), head
-        assert "authority 5 of 9" in head and "said by Mary Shelley" in head
-        words = lines[lines.index(head) + 1]
-        assert words.startswith('   "') and words.endswith('"')
-        assert not re.match(r'^   "(\.\.\. )?(CHAPTER|LETTER) ', words)  # the words, not the heading
+        # One line per hit: provenance in brackets first, then the words.
+        assert re.match(rf'^{n}\. \[day \d+ \| tick \d+ \| KID \d+ \| frankenstein-[a-z]+-\d+ \| said by Mary Shelley \| authority 5 of 9\] "', head), head
+        assert head.endswith('"')
+        words = head.split('] "', 1)[1]
+        assert not re.match(r'^(\.\.\. )?(CHAPTER|LETTER) ', words)  # the words, not the heading
+        assert "CHAPTER" not in head.split('] "', 1)[0]  # the subject names it, not an inner heading
     assert "; [day" not in erie  # no running text joined by ';'
     # The best hit is the companion chapter, KID 20 (letters are 1-4).
-    assert heads[0].startswith("1. [day ") and "KID 20 | frankenstein-chapter-16 | CHAPTER IX." in heads[0]
+    assert heads[0].startswith("1. [day ") and "| KID 20 | frankenstein-chapter-16 |" in heads[0]
     # The passage is the sentence that best matches, with its neighbours.
-    assert "I demand a creature of another sex, but as hideous as myself" in lines[lines.index(heads[0]) + 1]
+    assert "I demand a creature of another sex, but as hideous as myself" in heads[0]
 
 
 def test_a_passage_is_whole_sentences_and_verbatim(tmp_path):
@@ -105,8 +106,8 @@ def test_a_passage_is_whole_sentences_and_verbatim(tmp_path):
     entry = next(e for e in ctx_entries(tmp_path) if e.subject == "frankenstein-chapter-16")
     flat = " ".join(entry.content.split())
     for line in ctx.erie_text().splitlines():
-        if line.startswith('   "'):
-            words = line.strip()[1:-1].removeprefix("... ").removesuffix(" ...")
+        if re.match(r"^\d+\. \[", line):
+            words = line.split('] "', 1)[1][:-1].removeprefix("... ").removesuffix(" ...")
             assert len(words) <= engine_block.PASSAGE_CHARS
             if "another sex" in words:
                 assert words in flat  # the record's own words, unchanged
@@ -135,8 +136,8 @@ def test_a_short_record_goes_in_whole(tmp_path):
     ctx = run(loop, "I love prog rock, Rush especially")
     loop.record_reply(channel_id=1, reply="Noted.", ctx=ctx)
     erie = run(loop, "which prog rock?").erie_text()
-    assert '   "I love prog rock, Rush especially"' in erie
-    assert "1. [day " in erie and "| KID 1 | turn | said by Darren | authority 5 of 9]" in erie
+    assert '| KID 1 | turn | said by Darren | authority 5 of 9] "I love prog rock, Rush especially"' in erie
+    assert erie.count("\n1. [day ") == 1
 
 
 # -- A3: trust on its scale; no full KID or event id anywhere -------------------
@@ -152,13 +153,20 @@ def test_trust_carries_its_scale_and_no_full_kid_or_event_id(tmp_path):
     events = {e.event_id for e in loop.katie.entries()}
     for full in tags | events:
         assert full not in text, full
-    # A KID number is named, never a tag fragment, when the kidmap has it.
+    # A KID is named by its number, never by a tag fragment.
     assert not re.search(r"KID [A-Za-z0-9_-]{6}\.\.\.", text)
 
 
-def test_a_legacy_kid_is_shortened_to_6(tmp_path):
-    assert engine_block.kid_label(None, "AAAAAAAAAAAAAAAAawDJtF3i16lQKlYS") == "KID AAAAAA..."
+def test_a_kid_with_no_number_is_not_named(tmp_path):
+    assert engine_block.kid_label(None, "AAAAAAAAAAAAAAAAawDJtF3i16lQKlYS") == "an unnumbered older entry"
     assert engine_block.kid_label(7, "whatever") == "KID 7"
+
+
+def test_elle_instruction_follows_what_it_holds():
+    assert "rely on no lesson" in engine_block.elle_text([])
+    assert "apply the lessons" not in engine_block.elle_text([])
+    learned = engine_block.elle_text(["Darren loves prog rock"])
+    assert "- Darren loves prog rock" in learned and "apply the lessons as derived lessons" in learned
 
 
 # -- A4: POST /chat returns the ERIE injection, and nothing else of the prompt ---
