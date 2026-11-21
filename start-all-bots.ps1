@@ -20,9 +20,10 @@ Set-Location $PSScriptRoot
 # Guard: refuse to start a second copy while one is already running.
 try {
     $running = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction Stop |
-        Where-Object { $_.CommandLine -match 'bot' }
+        Where-Object { $_.CommandLine -match '-m bot' }
     if ($running) {
         Write-Host "A bot is already running in another window. Stop it with Ctrl+C there first, then run this again."
+        $running | ForEach-Object { Write-Host "  $($_.ProcessId): $($_.CommandLine)" }
         exit 1
     }
 } catch {
