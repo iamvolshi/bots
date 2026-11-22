@@ -151,6 +151,8 @@ def map_entry(record: KatieRecord, kid_number: int | None) -> dict:
         "evidence": ", ".join(str(e) for e in (record.evidence or [])),
         "reason": record.reason,
         "prev_hash": record.prev_hash,
+        # Which persona voice spoke this turn ("" = none: user turns, sources).
+        "register": record.register,
     }
 
 
@@ -392,7 +394,7 @@ class Connector:
         lessons_in_prompt = list(ctx.lessons)
         new_lessons = self.loop.record_reply(
             channel_id=CONNECTOR_CHANNEL_ID, reply=reply, ctx=ctx,
-            author_name=mask.name,
+            author_name=mask.name, register=register or "",
         )
         reply_record = self.loop.katie.entries()[-1]
         all_lessons = self.lessons()

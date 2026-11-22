@@ -134,6 +134,11 @@ class KatieRecord:
     channel_id: int
     author_id: int | None = None
     author_name: str = ""
+    # Which persona voice spoke: the register key in the cartridge (movie,
+    # book, young-frankenstein). "" = unstamped (old lines, user turns,
+    # sources). Metadata in the line only: NOT a hash input, so records
+    # written before the stamp still verify.
+    register: str = ""
     role: str = ""
     content: str = ""
     supersedes: str | None = None
@@ -161,6 +166,7 @@ class KatieRecord:
                 "channel_id": self.channel_id,
                 "author_id": self.author_id,
                 "author_name": self.author_name,
+                "register": self.register,
                 "role": self.role,
                 "content": self.content,
                 "supersedes": self.supersedes,
@@ -172,7 +178,9 @@ class KatieRecord:
     @classmethod
     def from_line(cls, line: str) -> KatieRecord:
         data = json.loads(line)
-        return cls(**{f: data.get(f) for f in cls.__dataclass_fields__})
+        # Only the keys the line has: a field it lacks (an old line with no
+        # register) takes its default instead of None.
+        return cls(**{f: data[f] for f in cls.__dataclass_fields__ if f in data})
 
 
 @dataclass
@@ -441,6 +449,7 @@ class KatieKernel:
         authority: int = DEFAULT_AUTHORITY,
         evidence: list[str] | None = None,
         supersedes: str | None = None,
+        register: str = "",
     ) -> KatieRecord:
         if self.kid is None:
             raise KatieError("KATIE refused: no KID — kernel not born")
@@ -486,6 +495,7 @@ class KatieKernel:
             channel_id=channel_id,
             author_id=author_id,
             author_name=author_name,
+            register=register,
             role=role,
             content=content,
             supersedes=supersedes,
@@ -542,8 +552,12 @@ class KatieKernel:
         author_id: int | None = None,
         author_name: str = "",
         trigger: str = "reply",
+        register: str = "",
     ) -> KatieRecord:
-        """Register one conversation turn at birth. Fail closed."""
+        """Register one conversation turn at birth. Fail closed.
+
+        `register` stamps which persona voice spoke (assistant turns only).
+        """
         prior = self.last_turn(channel_id)
         return self._append(
             stamp=stamp,
@@ -557,6 +571,7 @@ class KatieKernel:
             author_name=author_name,
             evidence=[author_name] if author_name else [],
             supersedes=prior.event_id if prior is not None else None,
+            register=register,
         )
 
     def register_source(

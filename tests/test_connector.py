@@ -76,7 +76,7 @@ def call(base, path, body=None):
 
 ENTRY_KEYS = {
     "id", "kid", "subject", "state", "authority", "pool", "k_start",
-    "t_time", "e_time", "k_time", "evidence", "reason", "prev_hash",
+    "t_time", "e_time", "k_time", "evidence", "reason", "prev_hash", "register",
 }
 
 

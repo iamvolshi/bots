@@ -311,6 +311,7 @@ class EngineLoop:
         reply: str,
         ctx: EngineContext,
         author_name: str = "",
+        register: str = "",
     ) -> list[str]:
         """Record the bot's reply, then run ELLE over the pool.
 
@@ -324,6 +325,9 @@ class EngineLoop:
             content=reply,
             author_name=author_name,
             trigger="reply",
+            # Which persona voice spoke, stamped on the record only (never
+            # in the chat, never in the history the model sees).
+            register=register,
         )
         revoked = self.katie.revoked()
         pool = [
