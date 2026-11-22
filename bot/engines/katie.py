@@ -192,6 +192,8 @@ class KatieKernel:
     # Thing-KID registry: index i holds the tag of KID number i + 1.
     _kidmap: list[str] = field(default_factory=list)
     _kid_numbers: dict[str, int] = field(default_factory=dict)
+    # Standing now: thing event id -> (state, authority) of its latest regrade.
+    _standing: dict[str, tuple[str, int]] = field(default_factory=dict)
 
     @property
     def state_path(self) -> Path:
@@ -320,6 +322,7 @@ class KatieKernel:
         Raises KatieError on a hash or contiguity failure.
         """
         self._entries = []
+        self._standing = {}
         self._prev_hash = GENESIS_HASH
         if not self.record_path.is_file():
             return
@@ -372,6 +375,7 @@ class KatieKernel:
                     f"chain tampered"
                 )
             self._entries.append(record)
+            self._note_standing(record)
             self._prev_hash = record.entry_hash
         self._next_k = len(self._entries)
         if things < len(self._kidmap):
@@ -497,6 +501,7 @@ class KatieKernel:
             self._write_kidmap()
             raise
         self._entries.append(record)
+        self._note_standing(record)
         self._prev_hash = entry_hash
         self._next_k += 1
         self._save_state()
@@ -619,6 +624,9 @@ class KatieKernel:
             raise KatieError(f"regrade refused: unknown event {event_id}")
         if target.subject == SUBJECT_REGRADE:
             raise KatieError("regrade refused: regrade the thing, not a regrade")
+        # A revocation stands: the machine never un-revokes or re-revokes.
+        if self._standing.get(event_id, ("", 0))[0] == STATE_REVOKED:
+            raise KatieError("regrade refused: the entry is revoked")
         return self._append(
             stamp=stamp,
             subject=SUBJECT_REGRADE,
@@ -641,24 +649,23 @@ class KatieKernel:
             state=STATE_REVOKED,
         )
 
+    def _note_standing(self, record: KatieRecord) -> None:
+        # Only a regrade moves standing. A turn's own `supersedes` names
+        # the prior turn in its channel and is not a regrade.
+        if record.subject == SUBJECT_REGRADE and record.supersedes is not None:
+            self._standing[record.supersedes] = (record.state, record.authority)
+
     def standing(self, record: KatieRecord) -> tuple[str, int]:
         """(state, authority) now: the latest regrade of the thing, else its birth."""
-        for e in reversed(self._entries):
-            if e.subject == SUBJECT_REGRADE and e.supersedes == record.event_id:
-                return e.state, e.authority
-        return record.state, record.authority
+        return self._standing.get(record.event_id, (record.state, record.authority))
 
     def standings(self) -> dict[str, tuple[str, int]]:
-        """event id -> (state, authority) for every regraded thing, in one pass."""
-        out: dict[str, tuple[str, int]] = {}
-        for e in self._entries:
-            if e.subject == SUBJECT_REGRADE and e.supersedes is not None:
-                out[e.supersedes] = (e.state, e.authority)
-        return out
+        """event id -> (state, authority) for every regraded thing."""
+        return dict(self._standing)
 
     def revoked(self) -> set[str]:
         """Event ids whose standing now is REVOKED."""
-        return {eid for eid, (state, _a) in self.standings().items() if state == STATE_REVOKED}
+        return {eid for eid, (state, _a) in self._standing.items() if state == STATE_REVOKED}
 
     # -- reads (resume + retrieval pool) ----------------------------
 

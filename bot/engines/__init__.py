@@ -342,13 +342,21 @@ class EngineLoop:
         new = self.elle.derive(history=pool, day=stamp.absolute_day, tick=stamp.tick)
         # ELLE reasons over every turn: a learned lesson that supersedes a
         # belief has KATIE revoke it, and the old lesson stops being one.
+        # ELLE's own line first: a crash before KATIE's revoke leaves the old
+        # turn live, so the next turn finds the same supersession again.
         for s in self.elle.supersessions(history=pool):
-            self.katie.revoke(stamp=self.tempe.stamp(), event_id=s.event_id, reason=s.reason)
             self.elle.supersede(s.old_lesson, s.new_lesson, day=stamp.absolute_day, tick=stamp.tick)
+            self.katie.revoke(stamp=self.tempe.stamp(), event_id=s.event_id, reason=s.reason)
         return new
 
     def _promote_sources(self) -> None:
-        """ELLE's standing pass over the known sources; KATIE appends each promotion."""
+        """ELLE's standing pass over the known sources; KATIE appends each promotion.
+
+        Every source record is a book today (SOURCE_TYPE_DEFAULT). New ones
+        enter at 8 already, so this pass moves only records ingested before
+        trust-by-source-type. A second source type needs its type stored
+        on the record before this pass may read it.
+        """
         standings = self.katie.standings()
         sources = [
             {

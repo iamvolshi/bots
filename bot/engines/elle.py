@@ -230,6 +230,7 @@ class ElleEngine:
                     self._lessons.append(text)
                 elif entry.get("verdict") == "superseded":
                     self._lessons = [t for t in self._lessons if t != text]
+                    self._known.discard(text.lower())
 
     def derive(
         self, *, history: list[dict], day: int, tick: int,
@@ -368,6 +369,8 @@ class ElleEngine:
         if old not in self._lessons:
             return
         self._lessons = [t for t in self._lessons if t != old]
+        # Unknown again: said again later, it can be learned again.
+        self._known.discard(old.lower())
         self._write(ElleLesson(text=old, day=day, tick=tick, source=f"superseded by: {new}", verdict="superseded"))
 
     def lessons(self) -> list[str]:

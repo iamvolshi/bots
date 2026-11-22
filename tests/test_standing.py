@@ -229,3 +229,53 @@ def test_the_audit_shows_the_original_and_its_revocation(tmp_path):
     chain = c.chain(1, "turn")  # KID 1: the first message
     assert [e["state"] for e in chain] == ["WILD", "REVOKED"]
     assert chain[1]["reason"].startswith("ELLE: superseded by the lesson")
+
+
+# -- review round 1 ----------------------------------------------------------------
+
+
+def test_a_flip_flop_is_learned_each_time(tmp_path):
+    loop = EngineLoop(data_dir=tmp_path / "e")
+    loop.boot()
+    first = say(loop, "I love prog rock").record
+    second = say(loop, "I hate prog rock").record
+    third = say(loop, "I love prog rock").record
+    assert loop.katie.revoked() == {first.event_id, second.event_id}
+    assert loop.katie.standing(third)[0] != STATE_REVOKED
+    assert "Darren loves prog rock" in loop.elle.lessons()
+    assert "Darren hates prog rock" not in loop.elle.lessons()
+    again = EngineLoop(data_dir=tmp_path / "e")
+    again.boot()
+    assert "Darren loves prog rock" in again.elle.lessons()
+    assert "Darren hates prog rock" not in again.elle.lessons()
+
+
+def test_a_revocation_stands(tmp_path):
+    k, t = kernel(tmp_path)
+    turn = k.register_turn(stamp=t.stamp(), channel_id=1, role="user", content="hi")
+    k.revoke(stamp=t.stamp(), event_id=turn.event_id, reason="r")
+    with pytest.raises(KatieError, match="revoked"):
+        k.regrade(stamp=t.stamp(), event_id=turn.event_id, authority=8, reason="back", state=STATE_MATURE)
+    with pytest.raises(KatieError, match="revoked"):
+        k.revoke(stamp=t.stamp(), event_id=turn.event_id, reason="again")
+    assert len(k.entries()) == 2
+
+
+def test_a_crash_between_elle_and_katie_heals_on_the_next_turn(tmp_path, monkeypatch):
+    loop = EngineLoop(data_dir=tmp_path / "e")
+    loop.boot()
+    old = say(loop, "I love prog rock").record
+
+    def crash(**_kw):
+        raise RuntimeError("process died")
+
+    monkeypatch.setattr(loop.katie, "revoke", crash)
+    with pytest.raises(RuntimeError):
+        say(loop, "I hate prog rock")
+    monkeypatch.undo()
+    restarted = EngineLoop(data_dir=tmp_path / "e")
+    restarted.boot()
+    assert "Darren loves prog rock" not in restarted.elle.lessons()  # ELLE's line landed
+    assert restarted.katie.revoked() == set()  # KATIE's did not
+    say(restarted, "hello")
+    assert restarted.katie.revoked() == {old.event_id}
