@@ -214,6 +214,9 @@ class ElleEngine:
         self._judge = judge
         self._lessons: list[str] = []
         self._known: set[str] = set()
+        # GRAY candidates: held under the threshold, never lessons. Each is an
+        # open question (engines/elle_questions.py): (text, source rule).
+        self._held: list[tuple[str, str]] = []
         if log_path is not None and log_path.is_file():
             for line in log_path.read_text(encoding="utf-8").splitlines():
                 try:
@@ -228,8 +231,11 @@ class ElleEngine:
                 self._known.add(text.lower())
                 if entry.get("verdict") in _LEARNED:
                     self._lessons.append(text)
+                elif entry.get("verdict") == "gray":
+                    self._held.append((text, str(entry.get("source", ""))))
                 elif entry.get("verdict") == "superseded":
                     self._lessons = [t for t in self._lessons if t != text]
+                    self._held = [h for h in self._held if h[0] != text]
                     self._known.discard(text.lower())
 
     def derive(
@@ -331,6 +337,7 @@ class ElleEngine:
             elif verdict == "REJECTED":
                 self._write(ElleLesson(text=text, day=day, tick=tick, source=source, verdict="rejected"))
             else:
+                self._held.append((text, source))
                 self._write(ElleLesson(text=text, day=day, tick=tick, source=source, verdict="gray"))
         return new
 
@@ -366,12 +373,18 @@ class ElleEngine:
 
     def supersede(self, old: str, new: str, *, day: int, tick: int) -> None:
         """Mark a lesson superseded: it is no longer a lesson. Appended, never edited."""
-        if old not in self._lessons:
+        if old not in self._lessons and old not in [h[0] for h in self._held]:
             return
         self._lessons = [t for t in self._lessons if t != old]
+        # A held candidate a learned lesson reverses leaves the pile too.
+        self._held = [h for h in self._held if h[0] != old]
         # Unknown again: said again later, it can be learned again.
         self._known.discard(old.lower())
         self._write(ElleLesson(text=old, day=day, tick=tick, source=f"superseded by: {new}", verdict="superseded"))
+
+    def held(self) -> list[tuple[str, str]]:
+        """GRAY candidates still held: (text, source rule). Never lessons."""
+        return list(self._held)
 
     def lessons(self) -> list[str]:
         """Lessons derived so far (loaded from disk + this run): concluded
