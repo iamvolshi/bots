@@ -180,14 +180,14 @@ def test_live_book_entries_at_5_are_promoted_to_8_on_the_next_turn(tmp_path):
     ctx = loop.run(user_text="a female of another sex, as hideous as myself", channel_id=1, trigger="test")
     assert {loop.katie.standing(e) for e in loop.katie.sources()} == {(STATE_MATURE, 8)}
     regrades = [e for e in loop.katie.entries() if e.subject == SUBJECT_REGRADE]
-    assert len(regrades) == 27
+    assert len(regrades) == 29  # the novel's 27 and the two biographies
     assert regrades[0].reason == "ELLE: a known source (book) stands at 8; promoted from 5"
     # The original lines are untouched; the hit is served at its standing.
     assert {(e.state, e.authority) for e in loop.katie.sources()} == {("WILD", 5)}
     assert "authority 8 of 9" in ctx.erie_text()
     # Already at 8: the next turn promotes nothing.
     loop.run(user_text="hello", channel_id=1, trigger="test")
-    assert len([e for e in loop.katie.entries() if e.subject == SUBJECT_REGRADE]) == 27
+    assert len([e for e in loop.katie.entries() if e.subject == SUBJECT_REGRADE]) == 29
 
 
 def test_only_an_unrevoked_source_below_its_trust_is_promoted():

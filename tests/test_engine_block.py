@@ -147,7 +147,7 @@ def test_trust_carries_its_scale_and_no_full_kid_or_event_id(tmp_path):
     loop = seeded_loop(tmp_path)
     ctx = run(loop, QUESTION)
     text = ctx.to_text()
-    assert "recorded as KID 28, authority 5 of 9. Authority is on a 0 to 9 scale." in text
+    assert "recorded as KID 30, authority 5 of 9. Authority is on a 0 to 9 scale." in text  # after the seed's 29
     assert "ungraded midpoint" not in text and "trust 0." not in text
     tags = {e.kid for e in loop.katie.entries()} | {loop.katie.kid.tag}
     events = {e.event_id for e in loop.katie.entries()}

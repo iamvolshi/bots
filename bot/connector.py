@@ -404,6 +404,8 @@ class Connector:
             author_name=CONNECTOR_SPEAKER,
             self_name=mask.name,
             self_description=mask.description,
+            # The voice's own biography rides ERIE's pool, no other's.
+            register=register,
         )
         try:
             reply = self.reply_fn(route, message, history, voice, ctx.to_text())

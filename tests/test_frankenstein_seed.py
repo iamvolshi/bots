@@ -49,8 +49,10 @@ def seed_entries(tmp_path: Path):
 
 
 def test_seed_holds_27_chunks_in_novel_order(tmp_path):
-    entries = seed_entries(tmp_path).entries()
-    assert len(entries) == 27
+    every = seed_entries(tmp_path).entries()
+    # The novel's 27, then the two persona biographies (test_biographies.py).
+    assert len(every) == 29
+    entries = every[:27]
     assert [e.subject for e in entries] == SUBJECTS
     for entry, heading in zip(entries, HEADINGS):
         assert entry.content.startswith(heading + "\n")
@@ -65,7 +67,7 @@ def test_seed_holds_27_chunks_in_novel_order(tmp_path):
 
 
 def test_seed_holds_no_gutenberg_text_or_volume_matter(tmp_path):
-    for entry in seed_entries(tmp_path).entries():
+    for entry in seed_entries(tmp_path).entries()[:27]:
         text = entry.content
         for banned in ("Project Gutenberg", "PROJECT GUTENBERG", "Gutenberg-tm",
                        "*** START", "*** END", "END OF VOL.", "VOL. II.",
@@ -79,7 +81,7 @@ def test_seed_is_minted_not_backdated(tmp_path):
     for entry in seed_entries(tmp_path).entries():
         assert entry.tek_t > 1_700_000_000  # mint time, not 1818
     ticks = [e.tick for e in seed_entries(tmp_path / "again").entries()]
-    assert ticks == sorted(ticks) and len(set(ticks)) == 27
+    assert ticks == sorted(ticks) and len(set(ticks)) == 29
     assert json.loads((SEED / "tempe-state.json").read_text())["tick"] > ticks[-1]
 
 
@@ -142,9 +144,9 @@ def test_ingest_appends_through_the_kernel_and_verifies(tmp_path):
 def test_fresh_boot_on_the_seed_verifies(tmp_path):
     loop = EngineLoop(data_dir=seed_copy(tmp_path))
     resume = loop.boot()
-    assert resume.chain_ok and resume.chain_detail == "27 entries, chain intact"
+    assert resume.chain_ok and resume.chain_detail == "29 entries, chain intact"
     assert resume.turns_total == 0  # source records are not turns
-    assert loop.katie.turns() == [] and len(loop.katie.sources()) == 27
+    assert loop.katie.turns() == [] and len(loop.katie.sources()) == 29
 
 
 # -- ERIE ------------------------------------------------------------------------
@@ -181,9 +183,9 @@ def test_pool_channel_filter_keeps_sources(tmp_path):
     loop = EngineLoop(data_dir=seed_copy(tmp_path))
     loop.boot()
     ctx = loop.run(user_text="hello there", channel_id=7, trigger="test")
-    assert len(loop._pool(8)) == 27  # other channel: sources only
+    assert len(loop._pool(8)) == 27  # other channel: the novel only (no register, no biography)
     assert len(loop._pool(7)) == 28
-    assert ctx.record.tick == 27  # TEMPE carries on after the seed
+    assert ctx.record.tick == 29  # TEMPE carries on after the seed
 
 
 # -- connector boot --------------------------------------------------------------
@@ -197,10 +199,10 @@ def test_connector_boot_copies_the_seed_into_an_empty_dir(tmp_path, monkeypatch,
     assert "k-record seeded from" in capsys.readouterr().out
     live = KatieKernel(data_dir=tmp_path / "entity")
     live.boot(birth_tick=0)
-    assert len(live.sources()) == 27
-    # Curator filed the seeded record at boot: one folder per chapter and letter.
-    assert len(live.entries()) == 27 + 27
-    assert all(e.subject.startswith("curator-folder-frankenstein-") for e in live.entries()[27:])
+    assert len(live.sources()) == 29
+    # Curator filed the seeded record at boot: one folder per seed entry.
+    assert len(live.entries()) == 29 + 29
+    assert all(e.subject.startswith("curator-folder-frankenstein-") for e in live.entries()[29:])
     assert live.kid.tag == json.loads((SEED / "katie-state.json").read_text())["kid_tag"]
 
 

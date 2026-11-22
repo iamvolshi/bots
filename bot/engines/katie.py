@@ -99,11 +99,17 @@ SUBJECT_REGRADE = "regrade"
 # The thing-KID registry, beside the record: one line per KID, birth order.
 KIDMAP_FILE = "kidmap.jsonl"
 # Source texts ERIE retrieves alongside turns (seeds/frankenstein/).
-SOURCE_SUBJECT_PREFIXES = ("frankenstein-letter-", "frankenstein-chapter-")
+# Persona biographies (scripts/ingest_biographies.py): one per register,
+# subject "frankenstein-biography-<register>". ERIE serves a register only its
+# own biography (EngineLoop._pool).
+BIOGRAPHY_PREFIX = "frankenstein-biography-"
+SOURCE_SUBJECT_PREFIXES = ("frankenstein-letter-", "frankenstein-chapter-", BIOGRAPHY_PREFIX)
 # Trust is assigned at ingestion by the source type (Darren, Nov 21): a
 # book or other known source is a known object, not a wild, and enters at
-# 8, the machine's ceiling, as MATURE. Every source record is a book today.
-SOURCE_TYPE_AUTHORITY = {"book": 8}
+# 8, the machine's ceiling, as MATURE. A persona biography (a Wikipedia
+# entry) is a known source too, also at 8: it must enter at its type's trust,
+# because the promote pass reads every source as a book.
+SOURCE_TYPE_AUTHORITY = {"book": 8, "biography": 8}
 SOURCE_TYPE_DEFAULT = "book"
 # Curator's folders (engines/curator.py): one per subject, subject
 # "curator-folder-<subject>". A filing of the record, not a source: it is

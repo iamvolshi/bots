@@ -57,10 +57,12 @@ def test_an_old_line_with_no_register_loads_unstamped(tmp_path):
 def test_the_seed_written_before_the_stamp_still_loads_and_verifies(tmp_path):
     data = tmp_path / "entity"
     shutil.copytree(SEED, data)
-    assert all('"register"' not in line for line in (data / "k-record.jsonl").read_text(encoding="utf-8").splitlines())
+    lines = (data / "k-record.jsonl").read_text(encoding="utf-8").splitlines()
+    # The novel's 27 were written before the stamp; the biographies after.
+    assert all('"register"' not in line for line in lines[:27])
     loop = EngineLoop(data_dir=data)
     resume = loop.boot()
-    assert resume.chain_detail == "27 entries, chain intact"
+    assert resume.chain_detail == "29 entries, chain intact"
     assert {(e.state, e.authority, e.register) for e in loop.katie.entries()} == {("MATURE", 8, "")}
 
 

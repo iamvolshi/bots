@@ -36,18 +36,18 @@ def folders(katie: KatieKernel):
 def test_one_folder_per_subject_each_with_its_own_kid(tmp_path):
     loop = seeded_loop(tmp_path)
     report = curator.file_record(loop.katie, loop.tempe)
-    assert [f.action for f in report] == ["filed"] * 27
+    assert [f.action for f in report] == ["filed"] * 29  # the novel's 27, the two biographies
     made = folders(loop.katie)
-    assert len(made) == 27
+    assert len(made) == 29
     assert [f.subject for f in made][:2] == ["curator-folder-frankenstein-letter-1",
                                             "curator-folder-frankenstein-letter-2"]
-    assert [loop.katie.kid_number(f.kid) for f in made] == list(range(28, 55))
+    assert [loop.katie.kid_number(f.kid) for f in made] == list(range(30, 59))
     ch16 = next(f for f in made if f.subject == "curator-folder-frankenstein-chapter-16")
     assert ch16.content == "Curator folder: frankenstein-chapter-16\nentries: 1\nKIDs: 20"
     assert ch16.reason == "Curator filed folder for frankenstein-chapter-16"
     assert ch16.evidence == ["frankenstein-chapter-16"]
     assert (ch16.state, ch16.authority, ch16.author_name) == ("WILD", 5, "Curator")
-    assert loop.katie.verify_chain() == (True, "54 entries, chain intact")
+    assert loop.katie.verify_chain() == (True, "58 entries, chain intact")
 
 
 def test_filing_is_idempotent(tmp_path):
@@ -55,7 +55,7 @@ def test_filing_is_idempotent(tmp_path):
     curator.file_record(loop.katie, loop.tempe)
     second = curator.file_record(loop.katie, loop.tempe)
     assert {f.action for f in second} == {"skipped"}
-    assert len(folders(loop.katie)) == 27
+    assert len(folders(loop.katie)) == 29
 
 
 def test_bookkeeping_is_never_filed(tmp_path):
@@ -114,16 +114,16 @@ def served(tmp_path):
 
 def test_boot_files_the_seeded_record(served):
     entries = served.entries()
-    assert len(entries) == 54
-    assert sum(e["subject"].startswith(FOLDER_PREFIX) for e in entries) == 27
+    assert len(entries) == 58
+    assert sum(e["subject"].startswith(FOLDER_PREFIX) for e in entries) == 29
 
 
 def test_curator_file_reports_and_files_new_turns(served):
     again = served.curator_file()
-    assert (again["filed"], again["refiled"], again["skipped"]) == (0, 0, 27)
+    assert (again["filed"], again["refiled"], again["skipped"]) == (0, 0, 29)
     served.chat({"message": "hello", "persona": "Frankenstein", "register": "book"})
     after = served.curator_file()
-    assert (after["filed"], after["refiled"], after["skipped"]) == (1, 0, 27)
+    assert (after["filed"], after["refiled"], after["skipped"]) == (1, 0, 29)
     turn = next(f for f in after["folders"] if f["subject"] == "turn")
     assert turn["action"] == "filed" and isinstance(turn["kid"], int) and turn["event_id"]
     assert set(after["folders"][0]) == {"subject", "kid", "event_id", "action"}

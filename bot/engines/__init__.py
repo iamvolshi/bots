@@ -53,7 +53,7 @@ from typing import Callable
 from .elle import ElleEngine, source_promotions
 from .erie import ErieResult, ErieRetriever
 from .katie import (
-    SOURCE_SUBJECT_PREFIXES, SOURCE_TYPE_AUTHORITY, SOURCE_TYPE_DEFAULT, STATE_MATURE,
+    BIOGRAPHY_PREFIX, SOURCE_SUBJECT_PREFIXES, SOURCE_TYPE_AUTHORITY, SOURCE_TYPE_DEFAULT, STATE_MATURE,
     SUBJECT_TURN, KatieError, KatieKernel, KatieRecord,
 )
 from .tempe import TempeSocket, TempeStamp
@@ -220,19 +220,30 @@ class EngineLoop:
 
     # -- per-message loop --------------------------------------------
 
-    def _pool(self, channel_id: int | None = None) -> list[dict]:
+    def _pool(self, channel_id: int | None = None, register: str | None = None) -> list[dict]:
         """ERIE's pool: turns plus source texts (the novel), record order.
 
         Source records ride every channel's pool. Turn history
         (katie.turns) stays turns only. A revoked entry is not in the
         pool at all: ERIE never serves it (Darren, Nov 21).
+
+        A persona biography is served only to its own register (Darren,
+        Nov 22): asked about itself, a voice looks to its own biography,
+        never another's. With no register, no biography is in the pool.
         """
         revoked = self.katie.revoked()
+        own = f"{BIOGRAPHY_PREFIX}{register}" if register else None
+
+        def is_source(e: KatieRecord) -> bool:
+            if e.subject.startswith(BIOGRAPHY_PREFIX):
+                return e.subject == own
+            return e.subject.startswith(SOURCE_SUBJECT_PREFIXES)
+
         records = [
             e for e in self.katie.entries()
             if e.event_id not in revoked
             and (
-                e.subject.startswith(SOURCE_SUBJECT_PREFIXES)
+                is_source(e)
                 or (
                     e.subject == SUBJECT_TURN
                     and (channel_id is None or e.channel_id == channel_id)
@@ -263,15 +274,20 @@ class EngineLoop:
         self_name: str = "",
         self_description: str = "",
         addressee_names: tuple[str, ...] = (),
+        register: str | None = None,
     ) -> EngineContext:
-        """Run one message through the engines, in order."""
+        """Run one message through the engines, in order.
+
+        `register` is the speaking persona voice (the connector's); ERIE
+        then also reads that voice's own biography. None: no biography.
+        """
         # ELLE reasons every turn: known sources below their type's trust
         # are promoted, through KATIE, before ERIE reads the pool.
         self._promote_sources()
         stamp = self.tempe.stamp()
         # ERIE reads the pool BEFORE this turn is appended, so the
         # turn never retrieves itself.
-        erie = self.erie.retrieve(pool=self._pool(), query=user_text)
+        erie = self.erie.retrieve(pool=self._pool(register=register), query=user_text)
         record = self.katie.register_turn(
             stamp=stamp,
             channel_id=channel_id,

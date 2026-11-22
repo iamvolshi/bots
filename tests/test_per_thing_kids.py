@@ -151,9 +151,9 @@ def seed_loop(tmp_path: Path) -> EngineLoop:
 def test_seed_chapters_are_kids_1_to_27(tmp_path):
     loop = seed_loop(tmp_path)
     entries = loop.katie.entries()
-    assert len(entries) == 27
-    assert [loop.katie.kid_number(e.kid) for e in entries] == list(range(1, 28))
-    assert len({e.kid for e in entries}) == 27
+    assert len(entries) == 29  # the novel's 27, then the two biographies
+    assert [loop.katie.kid_number(e.kid) for e in entries] == list(range(1, 30))
+    assert len({e.kid for e in entries}) == 29
     kernel = json.loads((SEED / "katie-state.json").read_text())["kid_tag"]
     assert all(e.kid != kernel for e in entries)
     assert loop.katie.kid.tag == kernel
@@ -164,7 +164,7 @@ def test_a_new_turn_after_the_seed_gets_28_and_29(tmp_path):
     ctx = loop.run(user_text="hello", channel_id=1, trigger="test")
     loop.record_reply(channel_id=1, reply="hi", ctx=ctx)
     numbers = [loop.katie.kid_number(e.kid) for e in loop.katie.entries()[-2:]]
-    assert numbers == [28, 29]
+    assert numbers == [30, 31]
 
 
 def test_connector_serves_per_thing_numbers_from_the_seed(tmp_path):
@@ -173,12 +173,12 @@ def test_connector_serves_per_thing_numbers_from_the_seed(tmp_path):
     c = conn.boot_connector(conn.mask_seam.load_masks(ROOT / "cartridges"), data,
                             lambda *a: "unused")
     entries = c.entries()
-    # The 27 sources, then Curator's 27 folders filed at boot (KIDs 28-54).
-    assert [e["kid"] for e in entries] == list(range(1, 55))
+    # The 29 sources, then Curator's 29 folders filed at boot (KIDs 30-58).
+    assert [e["kid"] for e in entries] == list(range(1, 59))
     assert [e["subject"] for e in entries][:2] == ["frankenstein-letter-1", "frankenstein-letter-2"]
-    assert entries[27]["subject"] == "curator-folder-frankenstein-letter-1"
+    assert entries[29]["subject"] == "curator-folder-frankenstein-letter-1"
     kidmap = c.kidmap()
-    assert sorted(int(n) for n in kidmap) == list(range(1, 55))
+    assert sorted(int(n) for n in kidmap) == list(range(1, 59))
     assert c.kid_tag not in kidmap.values()
     chain = c.chain(16 + 4, "frankenstein-chapter-16")  # letters are 1-4
     assert [e["subject"] for e in chain] == ["frankenstein-chapter-16"]
