@@ -407,6 +407,9 @@ class Connector:
             "engines": {
                 "arche": {"reply": reply},
                 "erie": ask_result(message, ctx.erie),
+                # The ERIE section exactly as it went into the model. Only
+                # this part of the prompt is ever returned.
+                "erie_injection": ctx.erie_text(),
                 # The loop has no candidate stage: a derived lesson is in
                 # every later prompt at once, so it is reported as
                 # promoted on the turn that derived it, never as held.

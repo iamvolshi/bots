@@ -256,6 +256,7 @@ def test_engine_loop_runs_in_order_with_real_kid(tmp_path):
     assert len(ctx.record.kid) == 32
     assert ctx.stamp.tick == 0
     assert ctx.erie.found is False  # nothing recorded yet: cannot-answer
+    assert "ERIE HITS: none" in ctx.to_text()
     assert "do not invent" in ctx.to_text()
     # Record the exchange, then the same question retrieves it.
     loop.record_reply(
@@ -270,10 +271,11 @@ def test_engine_loop_runs_in_order_with_real_kid(tmp_path):
         author_name="Darren",
     )
     assert ctx2.erie.found is True
-    assert "[day " in ctx2.to_text() and "tick" in ctx2.to_text()
+    assert "1. [day " in ctx2.to_text() and "| tick " in ctx2.to_text()
     assert "KNOWN PEOPLE" in ctx2.to_text()
     assert "Elara" in ctx2.to_text() and "ARCHETRON" in ctx2.to_text()
-    assert "ungraded midpoint" in ctx2.to_text()
+    assert "authority 5 of 9" in ctx2.to_text()  # trust always on its scale
+    assert "ungraded midpoint" not in ctx2.to_text()
 
 
 def test_ambient_pass_means_silence():
@@ -494,8 +496,9 @@ async def test_join_greet_flag_gates_greeting_not_intent(tmp_path):
 def test_engine_context_never_shows_full_kid_or_event_id(tmp_path):
     """Swarm night, 2026-11-11: ARCHETRON echoed the full KID and
     event id verbatim at 19:58 ET because the engine-context block
-    handed them to the model. The block now carries only the
-    first 6 characters — the model cannot echo what it never sees."""
+    handed them to the model. The block now names the KID by its
+    number and carries no tag or event id: the model cannot echo
+    what it never sees."""
     from bot.engines import EngineLoop
 
     loop = EngineLoop(data_dir=tmp_path / "archetron")
@@ -511,8 +514,7 @@ def test_engine_context_never_shows_full_kid_or_event_id(tmp_path):
     text = ctx.to_text()
     assert ctx.record.kid not in text
     assert ctx.record.event_id not in text
-    assert ctx.record.kid[:6] in text
-    assert ctx.record.event_id[:6] in text
+    assert "recorded as KID 1," in text
 
 
 def test_addressed_to_other_mention_reply_and_room():
