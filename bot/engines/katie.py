@@ -105,6 +105,11 @@ SOURCE_SUBJECT_PREFIXES = ("frankenstein-letter-", "frankenstein-chapter-")
 # 8, the machine's ceiling, as MATURE. Every source record is a book today.
 SOURCE_TYPE_AUTHORITY = {"book": 8}
 SOURCE_TYPE_DEFAULT = "book"
+# Curator's folders (engines/curator.py): one per subject, subject
+# "curator-folder-<subject>". A filing of the record, not a source: it is
+# born WILD at the ungraded midpoint, like a turn.
+FOLDER_PREFIX = "curator-folder-"
+CURATOR_NAME = "Curator"
 
 
 class KatieError(Exception):
@@ -604,6 +609,34 @@ class KatieKernel:
             author_name=author_name,
             authority=SOURCE_TYPE_AUTHORITY[source_type],
             evidence=list(evidence),
+        )
+
+    def register_folder(
+        self,
+        *,
+        stamp: TempeStamp,
+        subject: str,
+        content: str,
+        reason: str,
+        channel_id: int = 0,
+        supersedes: str | None = None,
+    ) -> KatieRecord:
+        """Register one Curator folder for `subject`: its own KID at birth.
+
+        A change is a new folder whose `supersedes` names the one it
+        replaces; the old folder is never edited.
+        """
+        return self._append(
+            stamp=stamp,
+            subject=f"{FOLDER_PREFIX}{subject}",
+            state=STATE_WILD,
+            reason=reason,
+            channel_id=channel_id,
+            content=content,
+            author_name=CURATOR_NAME,
+            authority=DEFAULT_AUTHORITY,
+            evidence=[subject],
+            supersedes=supersedes,
         )
 
     def register_session(

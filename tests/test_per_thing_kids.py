@@ -173,10 +173,12 @@ def test_connector_serves_per_thing_numbers_from_the_seed(tmp_path):
     c = conn.boot_connector(conn.mask_seam.load_masks(ROOT / "cartridges"), data,
                             lambda *a: "unused")
     entries = c.entries()
-    assert [e["kid"] for e in entries] == list(range(1, 28))
+    # The 27 sources, then Curator's 27 folders filed at boot (KIDs 28-54).
+    assert [e["kid"] for e in entries] == list(range(1, 55))
     assert [e["subject"] for e in entries][:2] == ["frankenstein-letter-1", "frankenstein-letter-2"]
+    assert entries[27]["subject"] == "curator-folder-frankenstein-letter-1"
     kidmap = c.kidmap()
-    assert sorted(int(n) for n in kidmap) == list(range(1, 28))
+    assert sorted(int(n) for n in kidmap) == list(range(1, 55))
     assert c.kid_tag not in kidmap.values()
     chain = c.chain(16 + 4, "frankenstein-chapter-16")  # letters are 1-4
     assert [e["subject"] for e in chain] == ["frankenstein-chapter-16"]
@@ -234,7 +236,8 @@ def test_legacy_lines_are_reachable_as_kid_0(tmp_path, monkeypatch):
         turn(loop.katie, loop.tempe, "old")
     turn(loop.katie, loop.tempe, "new")
     c = conn.boot_connector(persona, data, lambda *a: "unused")
-    assert [e["kid"] for e in c.entries()] == [0, 1]
+    # The two turns, then Curator's "turn" folder filed at boot (KID 2).
+    assert [e["kid"] for e in c.entries()] == [0, 1, 2]
     assert [e["kid"] for e in c.chain(0, "turn")] == [0]
     assert [e["kid"] for e in c.chain(1, "turn")] == [1]
 

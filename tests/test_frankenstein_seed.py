@@ -197,7 +197,10 @@ def test_connector_boot_copies_the_seed_into_an_empty_dir(tmp_path, monkeypatch,
     assert "k-record seeded from" in capsys.readouterr().out
     live = KatieKernel(data_dir=tmp_path / "entity")
     live.boot(birth_tick=0)
-    assert len(live.entries()) == 27
+    assert len(live.sources()) == 27
+    # Curator filed the seeded record at boot: one folder per chapter and letter.
+    assert len(live.entries()) == 27 + 27
+    assert all(e.subject.startswith("curator-folder-frankenstein-") for e in live.entries()[27:])
     assert live.kid.tag == json.loads((SEED / "katie-state.json").read_text())["kid_tag"]
 
 

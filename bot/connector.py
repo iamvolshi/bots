@@ -12,6 +12,8 @@ pagination:
     GET  /record/{account_id}   the record, grouped by subject
     GET  /lessons               ELLE's lessons
     POST /ask                   ERIE retrieval
+    POST /curator/file          Curator files the record into subject folders
+    POST /curator/ask           ERIE over Curator's folders only (no model)
     GET  /entries               the whole record, record order
     GET  /belief-pool?at=<ms>   entries live at that moment
     GET  /chain?kid=&subject=   one thing (KID N) and its regrades
@@ -86,6 +88,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 from .config import ConfigError, Route, load_dotenv, REGISTERS
 from .engines import EngineLoop
+from .engines import curator
 from .engines.erie import ErieResult
 from .engines.katie import KIDMAP_FILE, SUBJECT_REGRADE, KatieError, KatieRecord
 from .persona import Persona
@@ -343,6 +346,29 @@ class Connector:
         erie = self.loop.erie.retrieve(pool=self.loop._pool(), query=question)
         return ask_result(question, erie)
 
+    # -- Curator: a tool, not a persona (no /chat, no model, no register) --
+
+    def curator_file(self) -> dict:
+        """File every subject in the record; an unchanged folder is skipped."""
+        report = curator.file_record(self.loop.katie, self.loop.tempe)
+        return {
+            "filed": sum(1 for f in report if f.action == "filed"),
+            "refiled": sum(1 for f in report if f.action == "refiled"),
+            "skipped": sum(1 for f in report if f.action == "skipped"),
+            "folders": [
+                {"subject": f.subject, "kid": f.kid, "event_id": f.event_id, "action": f.action}
+                for f in report
+            ],
+        }
+
+    def curator_ask(self, body: dict) -> dict:
+        """A deterministic ERIE query over Curator's catalog, nothing else."""
+        question = body.get("question")
+        if not isinstance(question, str) or not question.strip():
+            raise ConnectorError(400, "POST /curator/ask needs a non-empty string 'question'")
+        erie = self.loop.erie.retrieve(pool=curator.catalog_pool(self.loop.katie), query=question)
+        return {"found": erie.found, **ask_result(question, erie)}
+
     def chat(self, body: dict) -> dict:
         message = body.get("message")
         if not isinstance(message, str) or not message.strip():
@@ -509,6 +535,10 @@ class Connector:
                     return self.chat(body or {})
                 if path == "/ask":
                     return self.ask(body or {})
+                if path == "/curator/file":
+                    return self.curator_file()
+                if path == "/curator/ask":
+                    return self.curator_ask(body or {})
         raise ConnectorError(
             404, f"{method} {path} is not a connector call "
             "(see docs/assembly-parts.md in kiroween-trifecta)"
@@ -661,7 +691,13 @@ def boot_connector(
         ",".join(m.name for m in masks), resume.kid, resume.turns_total,
         len(resume.lessons), resume.chain_detail,
     )
-    return Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve)
+    connector = Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve)
+    # Curator files the record once the seed is in: new subjects get a
+    # folder, a changed one a superseding folder, the rest nothing.
+    filed = connector.curator_file()
+    log.info("curator boot: filed=%d refiled=%d skipped=%d",
+             filed["filed"], filed["refiled"], filed["skipped"])
+    return connector
 
 
 def main(argv: list[str] | None = None) -> int:
