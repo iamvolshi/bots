@@ -14,6 +14,7 @@ pagination:
     POST /ask                   ERIE retrieval
     POST /curator/file          Curator files the record into subject folders
     POST /curator/ask           ERIE over Curator's folders only (no model)
+    GET  /questions             ELLE's question folders, newest version each
     GET  /entries               the whole record, record order
     GET  /belief-pool?at=<ms>   entries live at that moment
     GET  /chain?kid=&subject=   one thing (KID N) and its regrades
@@ -334,6 +335,36 @@ class Connector:
             )
         return out
 
+    def questions(self) -> dict:
+        """ELLE's question folders, from the record: each one's newest version.
+
+        The state is the model's word from its own section, or None; it is
+        never filled in here. `reasoning` is the last sectioned request as
+        the model received it (the sections, not the model's reply).
+        """
+        from .engines import elle_questions
+
+        out = []
+        for q in elle_questions.questions_in(self.loop.katie):
+            rec = q.record
+            out.append({
+                "kid": self.loop.katie.kid_number(rec.kid) if rec else None,
+                "event_id": rec.event_id if rec else "",
+                "subject": rec.subject if rec else "",
+                "question": q.question,
+                "state": q.state,
+                "source": q.source,
+                "rule": q.rule,
+                "observations": q.material["observations"],
+                "concerns": q.material["concerns"],
+                "scratch": q.material["scratch"],
+                "ideas": q.material["ideas"],
+                "open": q.closed is None,
+                "closed": q.closed,
+                "versions": q.versions,
+            })
+        return {"questions": out, "reasoning": self.loop.last_reasoning}
+
     def _lesson(self, text: str) -> dict | None:
         return next((l for l in self.lessons() if l["detail"] == text), None)
 
@@ -530,6 +561,8 @@ class Connector:
                     return self.kidmap()
                 if path == "/lessons":
                     return self.lessons()
+                if path == "/questions":
+                    return self.questions()
                 if path.startswith("/record/"):
                     return self.record(unquote(path[len("/record/"):]))
             if method == "POST":
@@ -680,13 +713,14 @@ def boot_connector(
     logger: logging.Logger | None = None,
     resolve: Resolver = default_resolve,
     elle_judge: Callable[[str, str], str] | None = None,
+    elle_reasoner: Callable[[str], str] | None = None,
 ) -> Connector:
     """Boot ONE loop on `data_dir` for all `masks`. The loop holds no
     voice. `elle_judge` judges ELLE's lesson candidates (None: rules-only).
     Raises KatieError on a tampered record: fail closed."""
     masks = (masks,) if isinstance(masks, Persona) else tuple(masks)
     log = logger or logging.getLogger("connector")
-    loop = EngineLoop(data_dir=data_dir, elle_judge=elle_judge)
+    loop = EngineLoop(data_dir=data_dir, elle_judge=elle_judge, elle_reasoner=elle_reasoner)
     resume = loop.boot()
     log.info(
         "entity boot: masks=%s kid=%s turns=%d lessons=%d chain=%s",
@@ -741,11 +775,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     if elle_judge is None:
         print(f"warning: {RULES_ONLY_WARNING}", file=sys.stderr, flush=True)
+    # ELLE's sectioned reasoning over her open questions runs on the same route.
+    from .config import elle_route
+    from .engines.elle_questions import make_reasoner
+    route = elle_route() if elle_judge is not None else None
+    elle_reasoner = make_reasoner(route) if route is not None else None
 
     # The record is checked first: a tampered record exits 3 before
     # anything else is set up.
     try:
-        connector = boot_connector(masks, data_dir, no_model, logger, elle_judge=elle_judge)
+        connector = boot_connector(masks, data_dir, no_model, logger, elle_judge=elle_judge,
+                                   elle_reasoner=elle_reasoner)
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3

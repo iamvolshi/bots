@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .katie import (
-    FOLDER_PREFIX, SUBJECT_REGRADE, SUBJECT_SESSION, KatieKernel, KatieRecord,
+    FOLDER_PREFIX, QUESTION_PREFIX, SUBJECT_REGRADE, SUBJECT_SESSION, KatieKernel, KatieRecord,
 )
 from .tempe import TempeSocket
 
@@ -44,7 +44,8 @@ def subjects(katie: KatieKernel) -> dict[str, list[KatieRecord]]:
     """Subject -> its entries, in record order, for every filed-able subject."""
     out: dict[str, list[KatieRecord]] = {}
     for e in katie.entries():
-        if e.subject in _NOT_FILED or e.subject.startswith(FOLDER_PREFIX):
+        # ELLE's question folders are hers, not subjects of the record.
+        if e.subject in _NOT_FILED or e.subject.startswith((FOLDER_PREFIX, QUESTION_PREFIX)):
             continue
         out.setdefault(e.subject, []).append(e)
     return out

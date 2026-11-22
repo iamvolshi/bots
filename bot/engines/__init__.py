@@ -51,6 +51,7 @@ from pathlib import Path
 from typing import Callable
 
 from .elle import ElleEngine, source_promotions
+from . import elle_questions
 from .erie import ErieResult, ErieRetriever
 from .katie import (
     BIOGRAPHY_PREFIX, SOURCE_SUBJECT_PREFIXES, SOURCE_TYPE_AUTHORITY, SOURCE_TYPE_DEFAULT, STATE_MATURE,
@@ -151,6 +152,11 @@ class EngineLoop:
     data_dir: Path
     # ELLE's judgment (engines/elle_judgment.py): None runs ELLE rules-only.
     elle_judge: Callable[[str, str], str] | None = None
+    # ELLE's sectioned reasoning over her open questions (elle_questions.py):
+    # None opens and files the questions but never reasons over them.
+    elle_reasoner: Callable[[str], str] | None = None
+    # The last reasoning request as the model received it (None: none yet).
+    last_reasoning: str | None = field(default=None, init=False)
     tempe: TempeSocket = field(init=False)
     katie: KatieKernel = field(init=False)
     erie: ErieRetriever = field(init=False)
@@ -367,7 +373,17 @@ class EngineLoop:
         for s in self.elle.supersessions(history=pool):
             self.elle.supersede(s.old_lesson, s.new_lesson, day=stamp.absolute_day, tick=stamp.tick)
             self.katie.revoke(stamp=self.tempe.stamp(), event_id=s.event_id, reason=s.reason)
+        self.work_questions()
         return new
+
+    def work_questions(self) -> None:
+        """ELLE's open questions: a folder for each held candidate, then one
+        sectioned reasoning pass over the open pile (when a reasoner is set)."""
+        elle_questions.open_questions(self.katie, self.tempe, self.elle.held())
+        if self.elle_reasoner is not None:
+            done = elle_questions.reason(self.katie, self.tempe, self.elle_reasoner)
+            if done is not None:
+                self.last_reasoning = done.request
 
     def _promote_sources(self) -> None:
         """ELLE's standing pass over the known sources; KATIE appends each promotion.

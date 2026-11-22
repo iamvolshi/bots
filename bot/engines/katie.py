@@ -116,6 +116,10 @@ SOURCE_TYPE_DEFAULT = "book"
 # born WILD at the ungraded midpoint, like a turn.
 FOLDER_PREFIX = "curator-folder-"
 CURATOR_NAME = "Curator"
+# ELLE's question folders (engines/elle_questions.py): one per open question,
+# subject "elle-question-<n>". ELLE's workspace, not a filing of the record.
+QUESTION_PREFIX = "elle-question-"
+ELLE_NAME = "ELLE"
 
 
 class KatieError(Exception):
@@ -642,6 +646,34 @@ class KatieKernel:
             author_name=CURATOR_NAME,
             authority=DEFAULT_AUTHORITY,
             evidence=[subject],
+            supersedes=supersedes,
+        )
+
+    def register_question(
+        self,
+        *,
+        stamp: TempeStamp,
+        number: int,
+        content: str,
+        reason: str,
+        evidence: list[str],
+        supersedes: str | None = None,
+    ) -> KatieRecord:
+        """Register one ELLE question folder: its own KID at birth.
+
+        A change is a new folder whose `supersedes` names the one it
+        replaces; the old folder is never edited.
+        """
+        return self._append(
+            stamp=stamp,
+            subject=f"{QUESTION_PREFIX}{number}",
+            state=STATE_WILD,
+            reason=reason,
+            channel_id=0,
+            content=content,
+            author_name=ELLE_NAME,
+            authority=DEFAULT_AUTHORITY,
+            evidence=list(evidence),
             supersedes=supersedes,
         )
 
