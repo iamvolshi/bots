@@ -123,11 +123,30 @@ def test_the_three_voices_chat_on_one_loop_voice_and_route_follow_the_register(e
     assert c.loop.katie.kid is not None  # one kernel
 
 
-def test_young_frankenstein_voice_is_a_labelled_draft():
+def test_young_frankenstein_voice_is_final():
     voice = MASKS[0].voice_for("young-frankenstein")
-    assert voice.startswith("DRAFT.")
+    assert not voice.startswith("DRAFT")
     assert "Puttin' on the Ritz" in voice
-    assert "Young Frankenstein" in voice
+    assert "Mel Brooks's Young Frankenstein (1974), played by Peter Boyle" in voice
+
+
+def test_each_voice_carries_its_own_identity_and_the_shared_rule():
+    """Each register prompt stands alone (voice_for never adds the base):
+    it names who the creature is, from its own source, and ends with the
+    same KID rule."""
+    frank = MASKS[0]
+    identity = {
+        "book": "You are the creature from Mary Shelley's Frankenstein (1818).",
+        "movie": "You are the creature from James Whale's Frankenstein (1931), played by Boris Karloff.",
+        "young-frankenstein": "You are the creature from Mel Brooks's Young Frankenstein (1974), played by Peter Boyle.",
+    }
+    rule = "Never print a full KID or event id. Shorten to the first 6 characters, or do not say it."
+    for register, opening in identity.items():
+        voice = frank.voice_for(register)
+        assert voice.startswith(opening), register
+        assert voice.endswith(rule), register
+        assert "1978" not in voice
+    assert frank.voice_for("movie") != frank.system_prompt  # the fallback is not a register voice
 
 
 def test_elara_and_archetron_are_400_naming_frankenstein(entity):
