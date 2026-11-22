@@ -147,7 +147,7 @@ def test_each_voice_carries_its_own_identity_and_the_shared_rule():
         assert voice.startswith(opening), register
         assert voice.endswith(rule), register
         assert standing in voice, register
-        assert "Start your reply with your own name" in voice, register
+        assert "Do not declare your name in your reply" in voice, register
         assert "1978" not in voice
     assert frank.voice_for("movie") != frank.system_prompt  # the fallback is not a register voice
 
