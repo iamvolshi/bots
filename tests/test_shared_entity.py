@@ -140,11 +140,14 @@ def test_each_voice_carries_its_own_identity_and_the_shared_rule():
         "movie": "You are the creature from James Whale's Frankenstein (1931), played by Boris Karloff.",
         "young-frankenstein": "You are the creature from Mel Brooks's Young Frankenstein (1974), played by Peter Boyle.",
     }
-    rule = "Never print a full KID or event id. Shorten to the first 6 characters, or do not say it."
+    rule = "Never print a KID tag or an event id. Name a KID only by its number (KID 12); if it has none, do not name it."
+    standing = "The history will hold turns from all three, not only your own."
     for register, opening in identity.items():
         voice = frank.voice_for(register)
         assert voice.startswith(opening), register
         assert voice.endswith(rule), register
+        assert standing in voice, register
+        assert "Start your reply with your own name" in voice, register
         assert "1978" not in voice
     assert frank.voice_for("movie") != frank.system_prompt  # the fallback is not a register voice
 
