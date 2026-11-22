@@ -42,6 +42,19 @@ the model before it becomes a lesson:
   known) and is derived and judged again on the next turn.
 With no ELLE route (ELLE_PROVIDER unset) derive() runs the rules
 only and appends every new candidate, as v1 did.
+
+Standing (Darren, Nov 21): ELLE reasons about beliefs, not only
+lessons, on every turn, and tells KATIE what to change; KATIE owns the
+KIDs and makes the change on the record, by appending. ELLE never
+writes the record herself.
+- Supersession: when a learned preference reverses an earlier one by
+  the same person on the same thing ("I love X", later "I hate X"),
+  the earlier turn is a superseded belief. ELLE asks KATIE to revoke
+  it (supersessions) and marks the old lesson superseded in her own
+  log (supersede), so it is no longer a lesson. The lesson log stays
+  append-only: the old lesson's line stays, a "superseded" line follows.
+- Known sources: a source record below its source type's trust (a book
+  enters at 8) is promoted to it (source_promotions).
 """
 from __future__ import annotations
 
@@ -137,6 +150,56 @@ JUDGMENT_BUDGET_S = 20.0
 # judgment (or ran rules-only): it was a lesson by construction.
 _LEARNED = (None, "concluded")
 
+# Preference verbs by polarity: a reversal flips the sign.
+_POSITIVE = frozenset({"like", "love", "prefer", "enjoy", "adore"})
+_NEGATIVE = frozenset({"hate", "dislike"})
+
+
+def _polarity(verb: str) -> int:
+    return 1 if verb in _POSITIVE else -1 if verb in _NEGATIVE else 0
+
+
+@dataclass(frozen=True)
+class Supersession:
+    """A belief a newer lesson supersedes: what ELLE asks KATIE to revoke."""
+
+    event_id: str  # the earlier turn that held the old belief
+    old_lesson: str
+    new_lesson: str
+
+    @property
+    def reason(self) -> str:
+        return f"ELLE: superseded by the lesson '{self.new_lesson}' (was '{self.old_lesson}')"
+
+
+@dataclass(frozen=True)
+class Promotion:
+    """A thing ELLE asks KATIE to promote, to a new standing."""
+
+    event_id: str
+    authority: int
+    reason: str
+
+
+def source_promotions(sources: list[dict], type_authority: dict[str, int]) -> list[Promotion]:
+    """Known sources below their type's trust go up to it.
+
+    `sources` are dicts with event_id, source_type, state, authority (the
+    standing now). A revoked source stays revoked: ELLE does not undo a
+    revocation by promoting it.
+    """
+    out = []
+    for s in sources:
+        target = type_authority.get(str(s.get("source_type", "")))
+        if target is None or s.get("state") == "REVOKED" or int(s.get("authority", 0)) >= target:
+            continue
+        out.append(Promotion(
+            event_id=str(s["event_id"]), authority=target,
+            reason=(f"ELLE: a known source ({s['source_type']}) stands at {target}; "
+                    f"promoted from {s['authority']}"),
+        ))
+    return out
+
 
 class ElleEngine:
     """ELLE learning-loop port. Append-only, derived only."""
@@ -165,6 +228,8 @@ class ElleEngine:
                 self._known.add(text.lower())
                 if entry.get("verdict") in _LEARNED:
                     self._lessons.append(text)
+                elif entry.get("verdict") == "superseded":
+                    self._lessons = [t for t in self._lessons if t != text]
 
     def derive(
         self, *, history: list[dict], day: int, tick: int,
@@ -267,6 +332,43 @@ class ElleEngine:
             else:
                 self._write(ElleLesson(text=text, day=day, tick=tick, source=source, verdict="gray"))
         return new
+
+    def supersessions(self, *, history: list[dict]) -> list[Supersession]:
+        """Beliefs a learned lesson supersedes, in this history.
+
+        `history` is turn dicts with event_id (revoked turns already left
+        out). A user turn's preference ("I love X") is superseded by a
+        later turn of the same person reversing it ("I hate X") when the
+        later preference is a learned lesson. Every turn is reasoned over,
+        not only the new one.
+        """
+        found: list[Supersession] = []
+        held: dict[tuple[str, str], tuple[str, str, int]] = {}  # (author, obj) -> (event_id, lesson, sign)
+        learned = {text.lower() for text in self._lessons}
+        for turn in history:
+            if str(turn.get("role", "")) != "user" or _is_bot_turn(turn):
+                continue
+            pref = _PREFERENCE.search(str(turn.get("content", "")).strip())
+            if not pref:
+                continue
+            author = str(turn.get("author_name", "") or "the user")
+            verb, obj = pref.group(1).lower(), pref.group(2).strip(" .!?,;")
+            lesson = f"{author} {verb}s {obj}"
+            sign = _polarity(verb)
+            key = (author.lower(), obj.lower())
+            prior = held.get(key)
+            if prior is not None and sign != prior[2] and lesson.lower() in learned and turn.get("event_id"):
+                found.append(Supersession(event_id=prior[0], old_lesson=prior[1], new_lesson=lesson))
+            if turn.get("event_id"):
+                held[key] = (str(turn["event_id"]), lesson, sign)
+        return found
+
+    def supersede(self, old: str, new: str, *, day: int, tick: int) -> None:
+        """Mark a lesson superseded: it is no longer a lesson. Appended, never edited."""
+        if old not in self._lessons:
+            return
+        self._lessons = [t for t in self._lessons if t != old]
+        self._write(ElleLesson(text=old, day=day, tick=tick, source=f"superseded by: {new}", verdict="superseded"))
 
     def lessons(self) -> list[str]:
         """Lessons derived so far (loaded from disk + this run): concluded

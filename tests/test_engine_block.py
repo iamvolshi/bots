@@ -89,7 +89,7 @@ def test_erie_hits_each_on_their_own_line_with_provenance_first(tmp_path):
     assert len(heads) == len(ctx.erie.hits) == 3
     for n, head in enumerate(heads, 1):
         # One line per hit: provenance in brackets first, then the words.
-        assert re.match(rf'^{n}\. \[day \d+ \| tick \d+ \| KID \d+ \| frankenstein-[a-z]+-\d+ \| said by Mary Shelley \| authority 5 of 9\] "', head), head
+        assert re.match(rf'^{n}\. \[day \d+ \| tick \d+ \| KID \d+ \| frankenstein-[a-z]+-\d+ \| said by Mary Shelley \| authority 8 of 9\] "', head), head
         assert head.endswith('"')
         words = head.split('] "', 1)[1]
         assert not re.match(r'^(\.\.\. )?(CHAPTER|LETTER) ', words)  # the words, not the heading

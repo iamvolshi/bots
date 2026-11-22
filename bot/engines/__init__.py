@@ -50,10 +50,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from .elle import ElleEngine
+from .elle import ElleEngine, source_promotions
 from .erie import ErieResult, ErieRetriever
 from .katie import (
-    SOURCE_SUBJECT_PREFIXES, SUBJECT_TURN, KatieError, KatieKernel, KatieRecord,
+    SOURCE_SUBJECT_PREFIXES, SOURCE_TYPE_AUTHORITY, SOURCE_TYPE_DEFAULT, STATE_MATURE,
+    SUBJECT_TURN, KatieError, KatieKernel, KatieRecord,
 )
 from .tempe import TempeSocket, TempeStamp
 from . import engine_block
@@ -198,8 +199,13 @@ class EngineLoop:
     def resume_turns(
         self, channel_id: int, limit: int = 8
     ) -> list[dict]:
-        """Last turns in a channel, as short-term history seeds."""
-        turns = self.katie.turns(channel_id)[-limit:]
+        """Last turns in a channel, as short-term history seeds.
+
+        A revoked turn has no more bearing on the prompt (Darren, Nov 21):
+        it is left out here, and stays in the record for audit.
+        """
+        revoked = self.katie.revoked()
+        turns = [t for t in self.katie.turns(channel_id) if t.event_id not in revoked][-limit:]
         return [
             {
                 "role": t.role,
@@ -218,14 +224,19 @@ class EngineLoop:
         """ERIE's pool: turns plus source texts (the novel), record order.
 
         Source records ride every channel's pool. Turn history
-        (katie.turns) stays turns only.
+        (katie.turns) stays turns only. A revoked entry is not in the
+        pool at all: ERIE never serves it (Darren, Nov 21).
         """
+        revoked = self.katie.revoked()
         records = [
             e for e in self.katie.entries()
-            if e.subject.startswith(SOURCE_SUBJECT_PREFIXES)
-            or (
-                e.subject == SUBJECT_TURN
-                and (channel_id is None or e.channel_id == channel_id)
+            if e.event_id not in revoked
+            and (
+                e.subject.startswith(SOURCE_SUBJECT_PREFIXES)
+                or (
+                    e.subject == SUBJECT_TURN
+                    and (channel_id is None or e.channel_id == channel_id)
+                )
             )
         ]
         return [
@@ -254,6 +265,9 @@ class EngineLoop:
         addressee_names: tuple[str, ...] = (),
     ) -> EngineContext:
         """Run one message through the engines, in order."""
+        # ELLE reasons every turn: known sources below their type's trust
+        # are promoted, through KATIE, before ERIE reads the pool.
+        self._promote_sources()
         stamp = self.tempe.stamp()
         # ERIE reads the pool BEFORE this turn is appended, so the
         # turn never retrieves itself.
@@ -272,7 +286,8 @@ class EngineLoop:
         by_event = {e.event_id: e for e in self.katie.entries() if e.event_id in wanted} if wanted else {}
         hit_meta = {
             h.event_id: engine_block.HitMeta(
-                kid_number=self.katie.kid_number(e.kid), subject=e.subject, authority=e.authority,
+                # The hit at its latest standing, not its birth authority.
+                kid_number=self.katie.kid_number(e.kid), subject=e.subject, authority=self.katie.standing(e)[1],
             )
             for h in erie.hits
             if (e := by_event.get(h.event_id)) is not None
@@ -310,6 +325,7 @@ class EngineLoop:
             author_name=author_name,
             trigger="reply",
         )
+        revoked = self.katie.revoked()
         pool = [
             {
                 "role": t.role,
@@ -318,7 +334,33 @@ class EngineLoop:
                 "author_id": t.author_id,
                 "day": t.day,
                 "tick": t.tick,
+                "event_id": t.event_id,
             }
             for t in self.katie.turns(channel_id)
+            if t.event_id not in revoked
         ]
-        return self.elle.derive(history=pool, day=stamp.absolute_day, tick=stamp.tick)
+        new = self.elle.derive(history=pool, day=stamp.absolute_day, tick=stamp.tick)
+        # ELLE reasons over every turn: a learned lesson that supersedes a
+        # belief has KATIE revoke it, and the old lesson stops being one.
+        for s in self.elle.supersessions(history=pool):
+            self.katie.revoke(stamp=self.tempe.stamp(), event_id=s.event_id, reason=s.reason)
+            self.elle.supersede(s.old_lesson, s.new_lesson, day=stamp.absolute_day, tick=stamp.tick)
+        return new
+
+    def _promote_sources(self) -> None:
+        """ELLE's standing pass over the known sources; KATIE appends each promotion."""
+        standings = self.katie.standings()
+        sources = [
+            {
+                "event_id": e.event_id,
+                "source_type": SOURCE_TYPE_DEFAULT,
+                "state": standings.get(e.event_id, (e.state, e.authority))[0],
+                "authority": standings.get(e.event_id, (e.state, e.authority))[1],
+            }
+            for e in self.katie.sources()
+        ]
+        for p in source_promotions(sources, SOURCE_TYPE_AUTHORITY):
+            self.katie.regrade(
+                stamp=self.tempe.stamp(), event_id=p.event_id, authority=p.authority,
+                reason=p.reason, state=STATE_MATURE,
+            )

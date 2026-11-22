@@ -89,6 +89,8 @@ STATE_WILD = "WILD"
 STATE_CANDIDATE = "CANDIDATE"
 STATE_MATURE = "MATURE"
 STATE_REVOKED = "REVOKED"
+# States a regrade may move an entry to.
+REGRADE_STATES = frozenset({STATE_CANDIDATE, STATE_MATURE, STATE_REVOKED})
 
 # Subjects recorded in the K-record.
 SUBJECT_TURN = "turn"
@@ -98,6 +100,11 @@ SUBJECT_REGRADE = "regrade"
 KIDMAP_FILE = "kidmap.jsonl"
 # Source texts ERIE retrieves alongside turns (seeds/frankenstein/).
 SOURCE_SUBJECT_PREFIXES = ("frankenstein-letter-", "frankenstein-chapter-")
+# Trust is assigned at ingestion by the source type (Darren, Nov 21): a
+# book or other known source is a known object, not a wild, and enters at
+# 8, the machine's ceiling, as MATURE. Every source record is a book today.
+SOURCE_TYPE_AUTHORITY = {"book": 8}
+SOURCE_TYPE_DEFAULT = "book"
 
 
 class KatieError(Exception):
@@ -557,21 +564,25 @@ class KatieKernel:
         reason: str,
         evidence: list[str],
         channel_id: int = 0,
+        source_type: str = SOURCE_TYPE_DEFAULT,
     ) -> KatieRecord:
         """Register one source text (e.g. a novel chapter), minted now.
 
-        Same append path as a turn: hash-chained, never backdated.
+        Same append path as a turn: hash-chained, never backdated. The
+        source type sets the trust at ingestion: a book enters MATURE at 8.
         """
+        if source_type not in SOURCE_TYPE_AUTHORITY:
+            raise KatieError(f"unknown source type {source_type!r}")
         return self._append(
             stamp=stamp,
             subject=subject,
-            state=STATE_WILD,
+            state=STATE_MATURE,
             reason=reason,
             channel_id=channel_id,
             role="",
             content=content,
             author_name=author_name,
-            authority=DEFAULT_AUTHORITY,
+            authority=SOURCE_TYPE_AUTHORITY[source_type],
             evidence=list(evidence),
         )
 
@@ -590,26 +601,64 @@ class KatieKernel:
 
     def regrade(
         self, *, stamp: TempeStamp, event_id: str, authority: int,
-        reason: str,
+        reason: str, state: str = STATE_CANDIDATE,
     ) -> KatieRecord:
-        """Regrade by appending — never by editing the old entry."""
+        """Regrade by appending — never by editing the old entry.
+
+        The regrade always supersedes the thing itself (never another
+        regrade), so a thing's standing is its latest regrade (standing).
+        """
         if not 0 <= authority <= 9:
             raise KatieError(f"authority must be 0-9, got {authority}")
+        if state not in REGRADE_STATES:
+            raise KatieError(f"regrade refused: state {state!r}")
         target = next(
             (e for e in self._entries if e.event_id == event_id), None
         )
         if target is None:
             raise KatieError(f"regrade refused: unknown event {event_id}")
+        if target.subject == SUBJECT_REGRADE:
+            raise KatieError("regrade refused: regrade the thing, not a regrade")
         return self._append(
             stamp=stamp,
             subject=SUBJECT_REGRADE,
-            state=STATE_CANDIDATE,
+            state=state,
             reason=reason,
             channel_id=target.channel_id,
             authority=authority,
             evidence=[event_id],
             supersedes=event_id,
         )
+
+    def revoke(self, *, stamp: TempeStamp, event_id: str, reason: str) -> KatieRecord:
+        """Revoke a belief: state REVOKED, trust 0, by appending.
+
+        The state is what makes it a revocation (Darren, Nov 21): a 0 alone
+        is not one. The old entry stays in the record, visible in audit.
+        """
+        return self.regrade(
+            stamp=stamp, event_id=event_id, authority=0, reason=reason,
+            state=STATE_REVOKED,
+        )
+
+    def standing(self, record: KatieRecord) -> tuple[str, int]:
+        """(state, authority) now: the latest regrade of the thing, else its birth."""
+        for e in reversed(self._entries):
+            if e.subject == SUBJECT_REGRADE and e.supersedes == record.event_id:
+                return e.state, e.authority
+        return record.state, record.authority
+
+    def standings(self) -> dict[str, tuple[str, int]]:
+        """event id -> (state, authority) for every regraded thing, in one pass."""
+        out: dict[str, tuple[str, int]] = {}
+        for e in self._entries:
+            if e.subject == SUBJECT_REGRADE and e.supersedes is not None:
+                out[e.supersedes] = (e.state, e.authority)
+        return out
+
+    def revoked(self) -> set[str]:
+        """Event ids whose standing now is REVOKED."""
+        return {eid for eid, (state, _a) in self.standings().items() if state == STATE_REVOKED}
 
     # -- reads (resume + retrieval pool) ----------------------------
 

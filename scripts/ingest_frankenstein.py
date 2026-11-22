@@ -188,6 +188,7 @@ def ingest(chunks: list[dict], work_dir: Path) -> str:
             reason=REASON,
             evidence=chunk["evidence"],
             channel_id=0,
+            source_type="book",  # a book is a known object: MATURE at 8
         )
     ok, detail = katie.verify_chain()
     if not ok:
@@ -206,6 +207,8 @@ def ingest(chunks: list[dict], work_dir: Path) -> str:
     numbers = [fresh.kid_number(e.kid) for e in fresh.entries()]
     if numbers != list(range(1, EXPECTED_CHUNKS + 1)):
         raise IngestError(f"chapter KIDs are not 1-{EXPECTED_CHUNKS}: {numbers}")
+    if any((e.state, e.authority) != ("MATURE", 8) for e in fresh.entries()):
+        raise IngestError("a chunk did not enter as a book (MATURE, 8)")
     if any(e.kid == kid.tag for e in fresh.entries()):
         raise IngestError("a chunk carries the kernel's KID")
     print(f"verified: {detail}")

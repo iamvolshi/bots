@@ -57,7 +57,7 @@ def test_seed_holds_27_chunks_in_novel_order(tmp_path):
         assert entry.content.strip() != heading  # never empty
         assert entry.author_name == "Mary Shelley"
         assert entry.reason == "ingest: frankenstein novel, Gutenberg 41445"
-        assert entry.state == "WILD" and entry.authority == 5
+        assert entry.state == "MATURE" and entry.authority == 8  # a book: known, not wild
         assert entry.role == "" and entry.channel_id == 0
     assert entries[0].evidence == ["Project Gutenberg 41445, Letter 1"]
     assert entries[-1].evidence == ["Project Gutenberg 41445, Chapter 23"]
