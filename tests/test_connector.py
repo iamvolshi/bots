@@ -227,13 +227,11 @@ def test_kidmap_numbers_survive_restart(tmp_path):
     before = c.kidmap()
     entries = c.entries()
     again = boot_connector(persona, data, fake_reply, resolve=fake_resolve)
-    # The numbers already minted are unchanged; the reboot's Curator filing
-    # adds one folder (the "turn" subject), born with the next number.
+    # The numbers already minted are unchanged. "first" is a one-off
+    # remark, not a subject, so the reboot's Curator filing adds nothing.
     assert len(before) == 2
-    assert {k: v for k, v in again.kidmap().items() if k in before} == before
-    assert again.entries()[:2] == entries
-    assert [e["subject"] for e in again.entries()[2:]] == ["curator-folder-turn"]
-    assert again.entries()[2]["kid"] == 3
+    assert again.kidmap() == before
+    assert again.entries() == entries
 
 
 def test_record_by_booted_account(served):

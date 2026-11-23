@@ -200,9 +200,9 @@ def test_connector_boot_copies_the_seed_into_an_empty_dir(tmp_path, monkeypatch,
     live = KatieKernel(data_dir=tmp_path / "entity")
     live.boot(birth_tick=0)
     assert len(live.sources()) == 29
-    # Curator filed the seeded record at boot: one folder per seed entry.
-    assert len(live.entries()) == 29 + 29
-    assert all(e.subject.startswith("curator-folder-frankenstein-") for e in live.entries()[29:])
+    # The seed is corpus, never a subject: Curator files no folder at boot.
+    assert len(live.entries()) == 29
+    assert not any(e.subject.startswith("curator-folder-") for e in live.entries())
     assert live.kid.tag == json.loads((SEED / "katie-state.json").read_text())["kid_tag"]
 
 

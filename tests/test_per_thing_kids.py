@@ -173,12 +173,11 @@ def test_connector_serves_per_thing_numbers_from_the_seed(tmp_path):
     c = conn.boot_connector(conn.mask_seam.load_masks(ROOT / "cartridges"), data,
                             lambda *a: "unused")
     entries = c.entries()
-    # The 29 sources, then Curator's 29 folders filed at boot (KIDs 30-58).
-    assert [e["kid"] for e in entries] == list(range(1, 59))
+    # The 29 sources and nothing else: the corpus is never a Curator folder.
+    assert [e["kid"] for e in entries] == list(range(1, 30))
     assert [e["subject"] for e in entries][:2] == ["frankenstein-letter-1", "frankenstein-letter-2"]
-    assert entries[29]["subject"] == "curator-folder-frankenstein-letter-1"
     kidmap = c.kidmap()
-    assert sorted(int(n) for n in kidmap) == list(range(1, 59))
+    assert sorted(int(n) for n in kidmap) == list(range(1, 30))
     assert c.kid_tag not in kidmap.values()
     chain = c.chain(16 + 4, "frankenstein-chapter-16")  # letters are 1-4
     assert [e["subject"] for e in chain] == ["frankenstein-chapter-16"]
@@ -236,8 +235,8 @@ def test_legacy_lines_are_reachable_as_kid_0(tmp_path, monkeypatch):
         turn(loop.katie, loop.tempe, "old")
     turn(loop.katie, loop.tempe, "new")
     c = conn.boot_connector(persona, data, lambda *a: "unused")
-    # The two turns, then Curator's "turn" folder filed at boot (KID 2).
-    assert [e["kid"] for e in c.entries()] == [0, 1, 2]
+    # The two turns; one-off remarks, so Curator files no folder at boot.
+    assert [e["kid"] for e in c.entries()] == [0, 1]
     assert [e["kid"] for e in c.chain(0, "turn")] == [0]
     assert [e["kid"] for e in c.chain(1, "turn")] == [1]
 

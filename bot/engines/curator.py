@@ -1,29 +1,29 @@
-"""Curator: the tool that files the record into subject folders.
+"""Curator: the tool that files the user's subjects into folders.
 
-Not an engine: no voice, no persona, no model call, no chat presence.
-It reads the record, finds the subjects already on its entries, and files
-one folder per subject through KATIE's append path (register_folder), so
-each folder is born with its own KID. The folders are Curator's report of
-what it did: they sit in the record, where ERIE can read them.
+Not an engine: no voice, no persona, no chat presence. It watches the
+interaction, finds the subjects the user is curious about, and files one
+folder per subject through KATIE's append path (register_folder), so each
+folder is born with its own KID. That is the whole job.
 
-Append-only (Darren, Nov 22): a folder is never edited. When a subject's
-index changes (an entry joins it), filing writes a NEW folder entry whose
-`supersedes` names the folder it replaces; the old one stays.
+Finding a subject is the transcript case crawler method
+(skills/transcript-case-crawler/SKILL.md, built in curator_cases): the
+user's own turns, newest first; a subject named by the user is EXPLICIT,
+one inferred from the flow is GREY; shade is counted. The scope (Darren,
+Nov 23) is the user's life only: a book, a chapter, a letter or any
+ingested source never becomes a folder on its own. Where counting cannot
+settle a case, the judge (curator_jev: Jev, in tiers) decides.
 
-Finding a subject means finding the subjects present in the record. No
-subject is inferred from content.
+Append-only (Darren, Nov 22): a folder is never edited. When a case file
+changes, filing writes a NEW folder entry whose `supersedes` names the
+folder it replaces; the old one stays.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .katie import (
-    FOLDER_PREFIX, QUESTION_PREFIX, SUBJECT_REGRADE, SUBJECT_SESSION, KatieKernel, KatieRecord,
-)
+from .curator_cases import Case, Judge, case_file, find_cases
+from .katie import FOLDER_PREFIX, KatieKernel, KatieRecord
 from .tempe import TempeSocket
-
-# Subjects that are the record's own bookkeeping, not things said: never filed.
-_NOT_FILED = (SUBJECT_REGRADE, SUBJECT_SESSION)
 
 
 @dataclass(frozen=True)
@@ -33,37 +33,18 @@ class Filed:
     subject: str
     kid: int | None
     event_id: str
-    action: str  # "filed" (new), "refiled" (its index changed), "skipped" (unchanged)
+    action: str  # "filed" (new), "refiled" (its case file changed), "skipped" (unchanged)
+    status: str = ""  # EXPLICIT, GREY or fact
+    shade: int = 0
 
 
 def folder_subject(subject: str) -> str:
     return f"{FOLDER_PREFIX}{subject}"
 
 
-def subjects(katie: KatieKernel) -> dict[str, list[KatieRecord]]:
-    """Subject -> its entries, in record order, for every filed-able subject."""
-    out: dict[str, list[KatieRecord]] = {}
-    for e in katie.entries():
-        # ELLE's question folders are hers, not subjects of the record.
-        if e.subject in _NOT_FILED or e.subject.startswith((FOLDER_PREFIX, QUESTION_PREFIX)):
-            continue
-        out.setdefault(e.subject, []).append(e)
-    return out
-
-
-def folder_index(katie: KatieKernel, subject: str, entries: list[KatieRecord]) -> str:
-    """The folder's case file: the subject, the count, and each entry's KID."""
-    kids = [katie.kid_number(e.kid) for e in entries]
-    shown = ", ".join(str(k) for k in kids if k is not None)
-    unnumbered = sum(1 for k in kids if k is None)
-    lines = [
-        f"Curator folder: {subject}",
-        f"entries: {len(entries)}",
-        f"KIDs: {shown or 'none'}",
-    ]
-    if unnumbered:
-        lines.append(f"unnumbered older entries: {unnumbered}")
-    return "\n".join(lines)
+def subjects(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
+    """The user's subjects, by the case crawler method."""
+    return find_cases(katie, judge)
 
 
 def latest_folders(katie: KatieKernel) -> dict[str, KatieRecord]:
@@ -75,26 +56,27 @@ def latest_folders(katie: KatieKernel) -> dict[str, KatieRecord]:
     return out
 
 
-def file_record(katie: KatieKernel, tempe: TempeSocket) -> list[Filed]:
-    """File every subject in the record. Idempotent: an unchanged folder is skipped."""
+def file_record(katie: KatieKernel, tempe: TempeSocket, judge: Judge | None = None) -> list[Filed]:
+    """File every case. Idempotent: an unchanged folder is skipped."""
     existing = latest_folders(katie)
     report: list[Filed] = []
-    for subject, entries in subjects(katie).items():
-        index = folder_index(katie, subject, entries)
-        prior = existing.get(subject)
+    for case in subjects(katie, judge):
+        index = case_file(case)
+        prior = existing.get(case.subject)
         if prior is not None and prior.content == index:
-            report.append(Filed(subject, katie.kid_number(prior.kid), prior.event_id, "skipped"))
+            report.append(Filed(case.subject, katie.kid_number(prior.kid), prior.event_id, "skipped",
+                                case.status, case.shade))
             continue
         folder = katie.register_folder(
             stamp=tempe.stamp(),
-            subject=subject,
+            subject=case.subject,
             content=index,
-            reason=(f"Curator filed folder for {subject}" if prior is None
-                    else f"Curator re-filed folder for {subject}: its index changed"),
+            reason=(f"Curator filed folder for {case.subject}" if prior is None
+                    else f"Curator re-filed folder for {case.subject}: its case file changed"),
             supersedes=prior.event_id if prior is not None else None,
         )
-        report.append(Filed(subject, katie.kid_number(folder.kid), folder.event_id,
-                            "filed" if prior is None else "refiled"))
+        report.append(Filed(case.subject, katie.kid_number(folder.kid), folder.event_id,
+                            "filed" if prior is None else "refiled", case.status, case.shade))
     return report
 
 

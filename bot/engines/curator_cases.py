@@ -1,0 +1,242 @@
+"""Curator's subject-finding, on the transcript case crawler method.
+
+The spec is skills/transcript-case-crawler/SKILL.md. The Curator reads the
+user's own chat turns, newest first, within a budget, and names what each
+turn is about. Darren's scope (Nov 23): the Curator holds only the user's
+life: what the user is curious about, asks, and thinks. It never reads a
+book, a chapter, a letter or any ingested source; a corpus topic becomes a
+subject only when the user brings it up.
+
+- A subject is a person, project, design, decision, dispute or open
+  question with continuity across turns, not a one-off remark.
+- One turn can feed several cases.
+- EXPLICIT: the user named the subject ("tell me about the dog", "I like
+  dogs"). GREY: the machine inferred it from the flow (a word the user
+  keeps coming back to). When unsure, GREY rather than dropped.
+- Shade is counted, not judged: the opening instance is shade 1; each
+  independent supporting instance (a distinct turn, not the same words
+  said again) darkens it by one. By the eighth support it is 9, black.
+  A GREY case in the 8-9 band is fact.
+- Where counting cannot settle it (is an inferred word a case at all?),
+  the findings go to the judge (curator_jev), in tiers.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Protocol
+
+from .katie import SUBJECT_TURN, KatieKernel, KatieRecord
+
+# The skill's run budget: 100 turns per run, newest first.
+TURN_BUDGET = 100
+SHADE_CEILING = 9
+FACT_BAND = 8
+EXPLICIT, GREY, FACT = "EXPLICIT", "GREY", "fact"
+
+# Words that end a named subject.
+_STOP = frozenset("""
+a an the my your his her its our their this that these those some any every each
+and but or nor so yet because if when while whether that which who whom whose
+in on at for with from to of by into onto over under about as than then there here
+is was are were be been being am do does did done have has had will would can could
+should shall may might must not no yes it its me you him them us we they she he i
+what why how where who whom really very just also too much many more most lot lots
+thing things stuff something anything everything nothing
+""".split())
+# Never a subject on their own: pronouns and conversational filler.
+_NOT_SUBJECT = _STOP | frozenset("""
+yourself myself himself herself itself ourselves themselves everyone someone anyone
+please thanks thank okay yeah hello hey tell know think want like said says say
+going doing make made get got give gave take took come came look looked
+""".split())
+
+_END = r"(?=[?.!,;:\"()]|\s+(?:and|but|or|because|if|when|while|that|which|who|is|was|are|were|did|does|do|in|on|at|for|with|from|to)\b|$)"
+# "about X" (tell me about, curious about, what about, how about...): a question.
+_ABOUT = re.compile(r"\babout\s+(.+?)" + _END, re.IGNORECASE)
+# "I like X" / "I really love X" / "I don't like X": an opinion.
+_OPINION = re.compile(
+    r"\bi\s+(?:really\s+|do\s+|don't\s+|do\s+not\s+|kind\s+of\s+)?"
+    r"(?:like|love|hate|dislike|prefer|enjoy|adore|fear|miss)\s+(.+?)" + _END,
+    re.IGNORECASE,
+)
+_WORD = re.compile(r"[a-z][a-z'-]*")
+_QUESTION_START = re.compile(r"^\s*(who|what|when|where|why|how|which|is|are|was|were|do|does|did|can|could|would|will|should)\b", re.I)
+
+
+def singular(word: str) -> str:
+    """dogs -> dog, puppies -> puppy; leaves glass, bus and is alone."""
+    if len(word) > 4 and word.endswith("ies"):
+        return word[:-3] + "y"
+    if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")):
+        return word[:-1]
+    return word
+
+
+def name_subject(phrase: str) -> tuple[str, str] | None:
+    """A named phrase -> (subject slug, the words as said), or None.
+
+    "Frankenstein's dog" -> ("dog", "Frankenstein's dog"): the owner is a
+    qualifier the entry keeps; the folder is the thing asked about.
+    """
+    said = phrase.strip().strip("'\"")
+    words = said.lower().split()
+    while words and words[0] in _STOP:
+        words.pop(0)
+    owned = [i for i, w in enumerate(words) if w.endswith(("'s", "s'"))]
+    if owned:
+        words = words[owned[-1] + 1:]
+    words = [w.strip("'") for w in words if _WORD.fullmatch(w)][:3]
+    while words and words[-1] in _STOP:
+        words.pop()
+    if not words or all(w in _NOT_SUBJECT for w in words):
+        return None
+    words[-1] = singular(words[-1])
+    return "-".join(words), said
+
+
+@dataclass(frozen=True)
+class Instance:
+    """One turn's support for a case: a pointer, never a copy of the turn."""
+
+    event_id: str
+    kid: int | None
+    date: str
+    kind: str  # "question", "opinion", "mention"
+    said: str  # the words the user named it by
+    named: bool  # the user named it (EXPLICIT) or the machine inferred it (GREY)
+
+
+@dataclass
+class Case:
+    subject: str
+    instances: list[Instance] = field(default_factory=list)
+    judged: str = ""  # how an inferred case was settled ("" for a named one)
+
+    @property
+    def supports(self) -> int:
+        """Independent supports beyond the opening instance."""
+        return max(0, len(self.instances) - 1)
+
+    @property
+    def shade(self) -> int:
+        return min(SHADE_CEILING, 1 + self.supports)
+
+    @property
+    def status(self) -> str:
+        if any(i.named for i in self.instances):
+            return EXPLICIT
+        return FACT if self.shade >= FACT_BAND else GREY
+
+
+class Judge(Protocol):
+    """Settles what counting cannot: which inferred words are cases."""
+
+    def judge(self, state: str, candidates: list[str]) -> list[str]: ...
+
+    @property
+    def name(self) -> str: ...
+
+
+def user_turns(katie: KatieKernel, budget: int = TURN_BUDGET) -> list[KatieRecord]:
+    """The user's own turns, newest first, within the run budget.
+
+    Only turns: never a source, a folder, a question or bookkeeping.
+    """
+    turns = [e for e in katie.entries() if e.subject == SUBJECT_TURN and e.role == "user" and e.content.strip()]
+    return list(reversed(turns))[:budget]
+
+
+def _kind(text: str) -> str:
+    return "question" if text.rstrip().endswith("?") or _QUESTION_START.match(text) else "mention"
+
+
+def _date(record: KatieRecord) -> str:
+    return datetime.fromtimestamp(record.tek_t, tz=timezone.utc).strftime("%Y-%m-%d")
+
+
+def named_in(text: str) -> list[tuple[str, str, str]]:
+    """Every subject the user named in one turn: (slug, said, kind)."""
+    out: list[tuple[str, str, str]] = []
+    for rx, kind in ((_OPINION, "opinion"), (_ABOUT, None)):
+        for m in rx.finditer(text):
+            got = name_subject(m.group(1))
+            if got and all(got[0] != o[0] for o in out):
+                out.append((got[0], got[1], kind or _kind(text)))
+    return out
+
+
+def _words(text: str) -> set[str]:
+    words = (w.split("'")[0] for w in _WORD.findall(text.lower()))  # frankenstein's -> frankenstein
+    return {singular(w) for w in words if len(w) >= 4 and w not in _NOT_SUBJECT}
+
+
+def find_cases(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
+    """The user's cases, by the case crawler method. Deterministic but for the judge."""
+    turns = user_turns(katie)
+    cases: dict[str, Case] = {}
+    seen: dict[str, set[str]] = {}  # subject -> the words already counted (independence)
+
+    def add(subject: str, record: KatieRecord, kind: str, said: str, named: bool) -> None:
+        said_key = " ".join(record.content.lower().split())
+        if said_key in seen.setdefault(subject, set()):
+            return  # the same words said again: not an independent support
+        seen[subject].add(said_key)
+        case = cases.setdefault(subject, Case(subject))
+        case.instances.append(Instance(record.event_id, katie.kid_number(record.kid),
+                                       _date(record), kind, said, named))
+
+    # Named subjects: the user declared them, so one turn is enough.
+    for t in turns:
+        for slug, said, kind in named_in(t.content):
+            add(slug, t, kind, said, True)
+    # Inferred: a word the user keeps coming back to, across turns.
+    counts: dict[str, list[KatieRecord]] = {}
+    for t in turns:
+        for w in _words(t.content):
+            counts.setdefault(w, []).append(t)
+    flows = sorted(w for w, ts in counts.items()
+                   if len({" ".join(x.content.lower().split()) for x in ts}) >= 2)
+    # A word already a named case just adds support there.
+    for w in [w for w in flows if w in cases]:
+        for t in counts[w]:
+            add(w, t, _kind(t.content), w, False)
+    inferred = [w for w in flows if w not in cases]
+    kept, how = inferred, "not judged (no judge configured)"
+    if inferred and judge is not None:
+        state = "\n".join(f"- {t.content}" for t in reversed(turns))
+        try:
+            kept, how = judge.judge(state, inferred), f"judged by {judge.name}"
+        except Exception as exc:  # a failed judge never drops a case: GREY stands
+            kept, how = inferred, f"not judged ({judge.name} failed: {type(exc).__name__})"
+    for w in kept:
+        for t in reversed(counts[w]):  # oldest first, so the opening instance is the first said
+            add(w, t, _kind(t.content), w, False)
+        cases[w].judged = how
+    for c in cases.values():
+        c.instances.sort(key=lambda i: (i.date, i.kid if i.kid is not None else -1))
+    return sorted(cases.values(), key=lambda c: c.subject)
+
+
+def case_file(case: Case) -> str:
+    """The case file, on the skill's template: dated pointers, never copies."""
+    dates = [i.date for i in case.instances]
+    lines = [
+        f"# {case.subject}",
+        f"- Status: {case.status}",
+        f"- Shade: {case.shade} of {SHADE_CEILING}",
+        "- State: open",
+        f"- Sources: chat, {min(dates)} to {max(dates)}",
+    ]
+    if case.judged:
+        lines.append(f"- Inferred: {case.judged}")
+    lines += ["", "## Entries"]
+    for i in case.instances:
+        what = {"question": "curious, asked about", "opinion": "opinion on", "mention": "mentioned"}[i.kind]
+        lines.append(f"- {i.date}: {what} {i.said} (turn KID {i.kid}, {i.event_id})")
+    asked = [i for i in case.instances if i.kind == "question"]
+    if asked:
+        lines += ["", "## Open items"]
+        lines += [f"- {i.date}: question asked (turn KID {i.kid})" for i in asked]
+    return "\n".join(lines)

@@ -201,6 +201,8 @@ class Connector:
     reply_fn: ReplyFn
     resolve: Resolver = default_resolve
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Curator's judge for what counting cannot settle (Jev); None: GREY stands.
+    curator_judge: object | None = None
 
     @property
     def kid_tag(self) -> str:
@@ -380,14 +382,15 @@ class Connector:
     # -- Curator: a tool, not a persona (no /chat, no model, no register) --
 
     def curator_file(self) -> dict:
-        """File every subject in the record; an unchanged folder is skipped."""
-        report = curator.file_record(self.loop.katie, self.loop.tempe)
+        """File the user's subjects; an unchanged folder is skipped."""
+        report = curator.file_record(self.loop.katie, self.loop.tempe, judge=self.curator_judge)
         return {
             "filed": sum(1 for f in report if f.action == "filed"),
             "refiled": sum(1 for f in report if f.action == "refiled"),
             "skipped": sum(1 for f in report if f.action == "skipped"),
             "folders": [
-                {"subject": f.subject, "kid": f.kid, "event_id": f.event_id, "action": f.action}
+                {"subject": f.subject, "kid": f.kid, "event_id": f.event_id, "action": f.action,
+                 "status": f.status, "shade": f.shade}
                 for f in report
             ],
         }
@@ -456,6 +459,9 @@ class Connector:
             author_name=mask.name, register=register or "",
         )
         reply_record = self.loop.katie.entries()[-1]
+        # Curator watches the interaction: the user's subjects are filed
+        # after the turn, so the reply never reads a folder of its own turn.
+        self.curator_file()
         all_lessons = self.lessons()
         injected = [l for l in all_lessons if l["detail"] in lessons_in_prompt]
         return {
@@ -714,6 +720,7 @@ def boot_connector(
     resolve: Resolver = default_resolve,
     elle_judge: Callable[[str, str], str] | None = None,
     elle_reasoner: Callable[[str], str] | None = None,
+    curator_judge: object | None = None,
 ) -> Connector:
     """Boot ONE loop on `data_dir` for all `masks`. The loop holds no
     voice. `elle_judge` judges ELLE's lesson candidates (None: rules-only).
@@ -727,9 +734,10 @@ def boot_connector(
         ",".join(m.name for m in masks), resume.kid, resume.turns_total,
         len(resume.lessons), resume.chain_detail,
     )
-    connector = Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve)
-    # Curator files the record once the seed is in: new subjects get a
-    # folder, a changed one a superseding folder, the rest nothing.
+    connector = Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve,
+                          curator_judge=curator_judge)
+    # Curator files the user's subjects once the record is in: the seed is
+    # corpus, never a subject, so a fresh boot files no folder.
     filed = connector.curator_file()
     log.info("curator boot: filed=%d refiled=%d skipped=%d",
              filed["filed"], filed["refiled"], filed["skipped"])
@@ -781,11 +789,18 @@ def main(argv: list[str] | None = None) -> int:
     route = elle_route() if elle_judge is not None else None
     elle_reasoner = make_reasoner(route) if route is not None else None
 
+    # Curator's judge (Jev): TYPESAFE_API_KEY, or JEV_URL for Jebadiah.
+    from .engines.curator_jev import judge_from_env as curator_judge_from_env
+    curator_judge = curator_judge_from_env()
+    if curator_judge is None:
+        print("warning: Curator has no judge (TYPESAFE_API_KEY or JEV_URL unset): "
+              "inferred subjects stay GREY, unjudged", file=sys.stderr, flush=True)
+
     # The record is checked first: a tampered record exits 3 before
     # anything else is set up.
     try:
         connector = boot_connector(masks, data_dir, no_model, logger, elle_judge=elle_judge,
-                                   elle_reasoner=elle_reasoner)
+                                   elle_reasoner=elle_reasoner, curator_judge=curator_judge)
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3
