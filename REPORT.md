@@ -52,14 +52,14 @@ saying "dog" files nothing. Proven in tests, not live.
    words; CLM-8B decides which are cases. Without it the list is noisier.
 3. Named subjects come from the user's own cue words ("about X", "I like
    X"). A question with no cue ("Did he have a dog?") is only inferred.
-5. NVIDIA hosting: tech.md says the NVIDIA free tier
+4. NVIDIA hosting: tech.md says the NVIDIA free tier
    (`https://integrate.api.nvidia.com/v1`, OpenAI-compatible). Read live
    2026-11-23: CLM-8B is not in that model list, and CLM-8B is not a chat
    model. It is served by `clm-serve` (Contrastive-LM/CLM, needs a GPU for
    its Qwen3-8B encoder). The judge takes any System One URL; where it is
    hosted is Darren's call.
-6. CLM-8B's own published evals say it is not calibrated and rarely
+5. CLM-8B's own published evals say it is not calibrated and rarely
    abstains. The tier cut-offs (10%, half of best, 50% yes) were not tuned
    against it.
-4. `bot/connector.py` (830 lines) and `bot/engines/katie.py` (779) were
+6. `bot/connector.py` (830 lines) and `bot/engines/katie.py` (779) were
    already over the ~500-line rule; not split here.
