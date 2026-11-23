@@ -25,7 +25,7 @@ Boot / resume / exit-append (the bar for this repo):
 - A restart resumes: same KID, same tick run, same record. Nothing
   is rewritten; the file only grows.
 
-Honest status (2026-11-05):
+Honest status (2026-11-23):
 - TEMPE: REAL, in this bot, as a Python port of the N-10T Rust
   doctrine (see tempe.py), now with a persistent tick. The Rust
   kernel itself has no CLI/FFI surface, so the port is the seam
@@ -39,7 +39,10 @@ Honest status (2026-11-05):
   cannot-answer. Not the full volshi-ai/ERIE engine.
 - ELLE: REAL MINIMAL PORT (see elle.py) — derive() implemented
   with deterministic rules; lessons appended, labelled derived.
-  The CognitiveProvider judgment step is a socket, not wired.
+  The CognitiveProvider judgment step is wired (2026-11-19,
+  elle_judgment.py): with an ELLE route configured, one model
+  call judges each new candidate before it becomes a lesson.
+  ELLE also opens one folder per open question (elle_questions.py).
 - The model call itself is still a model (Meta Spark Contributor).
   The engines direct, stamp, register, retrieve and record around
   it — they are not the model, and the model is not them.
