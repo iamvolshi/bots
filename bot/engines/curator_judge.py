@@ -1,7 +1,9 @@
-"""The Curator's judge: Jev (TypeSafe AI's System One model), in tiers.
+"""The Curator's judge: CLM-8B, a System One decision model, in tiers.
 
-Jev never writes text. It scores the options it is given, one answer per
-question, in one parallel pass per request. The Curator hands it what the
+CLM-8B (Stanford and NVIDIA, Apache-2.0, open weights) never writes text.
+It scores the options it is given, one answer per question, in one pass
+per request. Jev and Jebadiah are not used: that direction was cancelled
+Nov 23 (.kiro/steering/tech.md). The Curator hands it what the
 counting could not settle (which inferred words are cases) with the user's
 turns as the state, and asks in three tiers, each narrowing the one before:
 
@@ -10,9 +12,11 @@ turns as the state, and asks in three tiers, each narrowing the one before:
 2. of those that stand, which is best, or the top two (choice);
 3. for each survivor, yes or no: does this mean this (noul).
 
-Endpoint POST https://api.typesafe.ai/v1/systemone, key in TYPESAFE_API_KEY.
-JEV_URL points it elsewhere: Jebadiah (open weights, Apache-2.0) serves the
-same /v1/systemone locally, with no key.
+CLM-8B is served by `clm-serve` (github.com/Contrastive-LM/CLM) behind the
+System One wire format: POST <CLM_BASE_URL>/v1/systemone, with noul, choice
+and score questions. CLM_BASE_URL names the server (no default: the
+Curator runs unjudged without one); CLM_API_KEY, when set, is sent as a
+Bearer key. Keys live in env vars only.
 """
 from __future__ import annotations
 
@@ -21,8 +25,8 @@ import os
 import urllib.request
 from typing import Callable
 
-JEV_URL = "https://api.typesafe.ai/v1/systemone"
-JEV_MODEL = "jev-latest"
+CLM_MODEL = "clm-latest"
+SYSTEMONE_PATH = "/v1/systemone"
 # Tier 1: a candidate stands at this share or more, at most TOP of them.
 TIER1_FLOOR = 0.10
 TOP = 4
@@ -41,8 +45,8 @@ def _http(url: str, headers: dict, body: dict, timeout: float = 8.0) -> dict:
         return json.loads(resp.read().decode())
 
 
-class JevError(Exception):
-    """Jev answered with something that is not a System One reply."""
+class JudgeError(Exception):
+    """The judge answered with something that is not a System One reply."""
 
 
 def _case_question(candidates: list[str]) -> dict:
@@ -53,14 +57,16 @@ def _case_question(candidates: list[str]) -> dict:
             "criteria": criteria}
 
 
-class JevJudge:
+class SystemOneJudge:
     """Three tiers over one System One endpoint. Answers are cached per ask."""
 
-    name = "Jev"
+    name = "CLM-8B"
 
-    def __init__(self, url: str = JEV_URL, api_key: str | None = None, model: str = JEV_MODEL,
+    def __init__(self, base_url: str, api_key: str | None = None, model: str = CLM_MODEL,
                  transport: Transport | None = None) -> None:
-        self.url, self.api_key, self.model = url, api_key, model
+        base = base_url.rstrip("/")
+        self.url = base if base.endswith(SYSTEMONE_PATH) else base + SYSTEMONE_PATH
+        self.api_key, self.model = api_key, model
         self.transport = transport or _http
         self._cache: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         self.tiers: list[dict] = []  # the last judgment's tier answers, for the report
@@ -72,7 +78,7 @@ class JevJudge:
         reply = self.transport(self.url, headers, {"model": self.model, "state": state, "questions": questions})
         answers = reply.get("answers") if isinstance(reply, dict) else None
         if not isinstance(answers, dict) or set(answers) != set(questions):
-            raise JevError("the reply carries no answer for every question")
+            raise JudgeError("the reply carries no answer for every question")
         return answers
 
     def judge(self, state: str, candidates: list[str]) -> list[str]:
@@ -113,13 +119,11 @@ class JevJudge:
         return [c for c in standing if yes[c] >= TIER3_YES]
 
 
-def judge_from_env(environ: dict | None = None) -> JevJudge | None:
-    """Jev when TYPESAFE_API_KEY is set; Jebadiah (or any) when JEV_URL is; else None."""
+def judge_from_env(environ: dict | None = None) -> SystemOneJudge | None:
+    """CLM-8B when CLM_BASE_URL is set (CLM_API_KEY optional); else None."""
     env = os.environ if environ is None else environ
-    key = env.get("TYPESAFE_API_KEY", "").strip()
-    url = env.get("JEV_URL", "").strip()
-    if url:
-        return JevJudge(url=url, api_key=key or None)
-    if key:
-        return JevJudge(api_key=key)
-    return None
+    url = env.get("CLM_BASE_URL", "").strip()
+    if not url:
+        return None
+    key = env.get("CLM_API_KEY", "").strip()
+    return SystemOneJudge(base_url=url, api_key=key or None, model=env.get("CLM_MODEL", "").strip() or CLM_MODEL)

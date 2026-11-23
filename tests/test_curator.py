@@ -1,6 +1,6 @@
 """Curator files the user's subjects, by the transcript case crawler method.
 
-Real kernel and connector on tmp dirs; the model reply is a stub and Jev's
+Real kernel and connector on tmp dirs; the model reply is a stub and the judge's
 transport is a stub (test doubles). Every folder goes in through KATIE's
 append path, born with its own KID; a change is a new folder that
 supersedes the old one. Darren's scope: the user's life only.
@@ -16,7 +16,7 @@ from bot import connector as conn
 from bot.config import Route
 from bot.engines import EngineLoop, curator
 from bot.engines.curator_cases import EXPLICIT, FACT, GREY, case_file, find_cases, name_subject
-from bot.engines.curator_jev import JevJudge, judge_from_env
+from bot.engines.curator_judge import SystemOneJudge, judge_from_env
 from bot.engines.katie import FOLDER_PREFIX, KatieKernel
 from bot.persona import load_cartridge
 
@@ -204,10 +204,13 @@ def test_folders_stay_out_of_the_persona_pool(tmp_path):
     assert not pool_ids & {f.event_id for f in folders(loop.katie)}
 
 
-# -- the judge: Jev, in tiers ----------------------------------------------------------
+# -- the judge: CLM-8B, in tiers ----------------------------------------------------------
 
 
-class JevStub:
+CLM = "http://127.0.0.1:8700"
+
+
+class SystemOneStub:
     """A System One transport double: answers by question type, logs each ask."""
 
     def __init__(self, cases=None, best=None, yes=None, fail=False):
@@ -228,7 +231,7 @@ class JevStub:
             else:
                 word = q["instructions"].split("'")[1]
                 answers[qid] = {"type": "noul", "noul": self.yes.get(word, 0.0)}
-        return {"model": "jev-stub", "answers": answers}
+        return {"model": "clm-stub", "answers": answers}
 
 
 def grey_talk(loop):
@@ -237,34 +240,34 @@ def grey_talk(loop):
     say(loop, "Sadly the greenhouse door sticks")
 
 
-def test_ambiguity_goes_to_jev_in_three_tiers(tmp_path):
+def test_ambiguity_goes_to_clm_in_three_tiers(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    stub = JevStub(cases={"greenhouse": 0.6, "weather": 0.25, "sadly": 0.05, "none": 0.1},
+    stub = SystemOneStub(cases={"greenhouse": 0.6, "weather": 0.25, "sadly": 0.05, "none": 0.1},
                    best={"greenhouse": 0.7, "weather": 0.3}, yes={"greenhouse": 0.9})
-    judge = JevJudge(api_key="k", transport=stub)
+    judge = SystemOneJudge(CLM, api_key="k", transport=stub)
     cases = find_cases(loop.katie, judge)
     assert [c.subject for c in cases] == ["greenhouse"]
-    assert cases[0].judged == "judged by Jev" and cases[0].status == GREY
+    assert cases[0].judged == "judged by CLM-8B" and cases[0].status == GREY
     t1, t2, t3 = (c[2]["questions"] for c in stub.calls)
     assert {q["type"] for q in t1.values()} == {"choice", "score"}  # a percentage on each, in one pass
     assert set(t1["cases"]["criteria"]) == {"greenhouse", "weather", "sadly", "none"}
     assert set(t2["best"]["criteria"]) == {"greenhouse", "weather", "none"}  # narrowed: "sadly" fell out
     assert [q["type"] for q in t3.values()] == ["noul"]  # weather is under half of the best: only one asked
     url, headers, body = stub.calls[0]
-    assert url == "https://api.typesafe.ai/v1/systemone"
-    assert headers["Authorization"] == "Bearer k" and body["model"] == "jev-latest"
+    assert url == "http://127.0.0.1:8700/v1/systemone"
+    assert headers["Authorization"] == "Bearer k" and body["model"] == "clm-latest"
     assert "- The greenhouse is warm" in body["state"]
     find_cases(loop.katie, judge)
     assert len(stub.calls) == 3  # the same findings are not asked twice
 
 
-def test_jev_can_keep_the_top_two_and_say_no(tmp_path):
+def test_clm_can_keep_the_top_two_and_say_no(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    stub = JevStub(cases={"greenhouse": 0.5, "weather": 0.4}, best={"greenhouse": 0.55, "weather": 0.45},
+    stub = SystemOneStub(cases={"greenhouse": 0.5, "weather": 0.4}, best={"greenhouse": 0.55, "weather": 0.45},
                    yes={"greenhouse": 0.2, "weather": 0.8})
-    cases = find_cases(loop.katie, JevJudge(api_key="k", transport=stub))
+    cases = find_cases(loop.katie, SystemOneJudge(CLM, api_key="k", transport=stub))
     assert [c.subject for c in cases] == ["weather"]
     assert len(stub.calls[2][2]["questions"]) == 2  # the top two reached the yes/no tier
 
@@ -272,25 +275,26 @@ def test_jev_can_keep_the_top_two_and_say_no(tmp_path):
 def test_a_failed_judge_never_drops_a_case(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    cases = find_cases(loop.katie, JevJudge(api_key="k", transport=JevStub(fail=True)))
+    cases = find_cases(loop.katie, SystemOneJudge(CLM, api_key="k", transport=SystemOneStub(fail=True)))
     assert {c.subject for c in cases} == {"greenhouse", "weather", "sadly"}
-    assert all(c.status == GREY and c.judged == "not judged (Jev failed: OSError)" for c in cases)
+    assert all(c.status == GREY and c.judged == "not judged (CLM-8B failed: OSError)" for c in cases)
 
 
 def test_a_named_subject_never_waits_on_the_judge(tmp_path):
     loop = empty_loop(tmp_path)
     say(loop, "Tell me about Frankenstein's dog?")
-    stub = JevStub()
-    assert [c.subject for c in find_cases(loop.katie, JevJudge(api_key="k", transport=stub))] == ["dog"]
+    stub = SystemOneStub()
+    assert [c.subject for c in find_cases(loop.katie, SystemOneJudge(CLM, api_key="k", transport=stub))] == ["dog"]
     assert stub.calls == []
 
 
 def test_judge_from_env():
     assert judge_from_env({}) is None
-    jev = judge_from_env({"TYPESAFE_API_KEY": "k"})
-    assert (jev.url, jev.api_key) == ("https://api.typesafe.ai/v1/systemone", "k")
-    local = judge_from_env({"JEV_URL": "http://127.0.0.1:8080/v1/systemone"})
-    assert (local.url, local.api_key) == ("http://127.0.0.1:8080/v1/systemone", None)
+    assert judge_from_env({"TYPESAFE_API_KEY": "k"}) is None  # Jev was cancelled Nov 23
+    clm = judge_from_env({"CLM_BASE_URL": "https://clm.example/", "CLM_API_KEY": "k"})
+    assert (clm.url, clm.api_key, clm.model, clm.name) == ("https://clm.example/v1/systemone", "k", "clm-latest", "CLM-8B")
+    local = judge_from_env({"CLM_BASE_URL": "http://127.0.0.1:8700/v1/systemone"})
+    assert (local.url, local.api_key) == ("http://127.0.0.1:8700/v1/systemone", None)
 
 
 # -- the connector ------------------------------------------------------------------

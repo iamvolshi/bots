@@ -18,7 +18,7 @@ subject only when the user brings it up.
   said again) darkens it by one. By the eighth support it is 9, black.
   A GREY case in the 8-9 band is fact.
 - Where counting cannot settle it (is an inferred word a case at all?),
-  the findings go to the judge (curator_jev), in tiers.
+  the findings go to the judge (curator_judge, CLM-8B), in tiers.
 """
 from __future__ import annotations
 
