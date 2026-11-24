@@ -201,7 +201,7 @@ class Connector:
     reply_fn: ReplyFn
     resolve: Resolver = default_resolve
     lock: threading.Lock = field(default_factory=threading.Lock)
-    # Curator's judge for what counting cannot settle (CLM-8B); None: GREY stands.
+    # Curator's judge for what counting cannot settle (Nemotron 3 Ultra); None: GREY stands.
     curator_judge: object | None = None
 
     @property
@@ -789,11 +789,11 @@ def main(argv: list[str] | None = None) -> int:
     route = elle_route() if elle_judge is not None else None
     elle_reasoner = make_reasoner(route) if route is not None else None
 
-    # Curator's judge (CLM-8B): CLM_BASE_URL, CLM_API_KEY optional.
+    # Curator's judge (Nemotron 3 Ultra): NIM_API_KEY, NIM_BASE_URL optional.
     from .engines.curator_judge import judge_from_env as curator_judge_from_env
     curator_judge = curator_judge_from_env()
     if curator_judge is None:
-        print("warning: Curator has no judge (CLM_BASE_URL unset): "
+        print("warning: Curator has no judge (NIM_API_KEY unset): "
               "inferred subjects stay GREY, unjudged", file=sys.stderr, flush=True)
 
     # The record is checked first: a tampered record exits 3 before

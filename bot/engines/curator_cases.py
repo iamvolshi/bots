@@ -18,7 +18,7 @@ subject only when the user brings it up.
   said again) darkens it by one. By the eighth support it is 9, black.
   A GREY case in the 8-9 band is fact.
 - Where counting cannot settle it (is an inferred word a case at all?),
-  the findings go to the judge (curator_judge, CLM-8B), in tiers.
+  the findings go to the judge (curator_judge, Nemotron 3 Ultra), in tiers.
 """
 from __future__ import annotations
 
@@ -209,7 +209,10 @@ def find_cases(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
         try:
             kept, how = judge.judge(state, inferred), f"judged by {judge.name}"
         except Exception as exc:  # a failed judge never drops a case: GREY stands
-            kept, how = inferred, f"not judged ({judge.name} failed: {type(exc).__name__})"
+            # A failed tier keeps the previous tier's standing (TierFailed).
+            standing = getattr(exc, "standing", None)
+            kept = inferred if standing is None else [w for w in inferred if w in standing]
+            how = f"not judged ({judge.name} failed: {type(exc).__name__})"
     for w in kept:
         for t in reversed(counts[w]):  # oldest first, so the opening instance is the first said
             add(w, t, _kind(t.content), w, False)

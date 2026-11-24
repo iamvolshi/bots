@@ -7,6 +7,8 @@ supersedes the old one. Darren's scope: the user's life only.
 """
 from __future__ import annotations
 
+import json
+
 import shutil
 from pathlib import Path
 
@@ -16,7 +18,7 @@ from bot import connector as conn
 from bot.config import Route
 from bot.engines import EngineLoop, curator
 from bot.engines.curator_cases import EXPLICIT, FACT, GREY, case_file, find_cases, name_subject
-from bot.engines.curator_judge import SystemOneJudge, judge_from_env
+from bot.engines.curator_judge import ChatJudge, judge_from_env
 from bot.engines.katie import FOLDER_PREFIX, KatieKernel
 from bot.persona import load_cartridge
 
@@ -204,34 +206,32 @@ def test_folders_stay_out_of_the_persona_pool(tmp_path):
     assert not pool_ids & {f.event_id for f in folders(loop.katie)}
 
 
-# -- the judge: CLM-8B, in tiers ----------------------------------------------------------
+# -- the judge: Nemotron 3 Ultra, in tiers -------------------------------------------
 
 
-CLM = "http://127.0.0.1:8700"
+NIM = "https://integrate.api.nvidia.com/v1"
 
 
-class SystemOneStub:
-    """A System One transport double: answers by question type, logs each ask."""
+class ChatStub:
+    """A chat-completions transport double: one JSON reply per tier, logs each ask.
 
-    def __init__(self, cases=None, best=None, yes=None, fail=False):
-        self.calls, self.cases, self.best, self.yes, self.fail = [], cases or {}, best or {}, yes or {}, fail
+    `replies` is a list, one per call; a str is sent as the message content
+    as-is (to test strict parsing), a dict is sent as JSON."""
+
+    def __init__(self, replies=(), fail=False):
+        self.calls, self.replies, self.fail = [], list(replies), fail
 
     def __call__(self, url, headers, body):
         self.calls.append((url, headers, body))
         if self.fail:
             raise OSError("stub: down")
-        answers = {}
-        for qid, q in body["questions"].items():
-            if q["type"] == "score":
-                answers[qid] = {"type": "score", "score": 1.5}
-            elif q["type"] == "choice":
-                table = self.cases if qid == "cases" else self.best
-                probs = {k: table.get(k, 0.0) for k in q["criteria"]}
-                answers[qid] = {"type": "choice", "choice": max(probs, key=probs.get), "probabilities": probs}
-            else:
-                word = q["instructions"].split("'")[1]
-                answers[qid] = {"type": "noul", "noul": self.yes.get(word, 0.0)}
-        return {"model": "clm-stub", "answers": answers}
+        r = self.replies[len(self.calls) - 1]
+        return {"choices": [{"message": {"role": "assistant",
+                                         "content": r if isinstance(r, str) else json.dumps(r)}}]}
+
+
+def judge_with(stub):
+    return ChatJudge(api_key="k", transport=stub)
 
 
 def grey_talk(loop):
@@ -240,61 +240,107 @@ def grey_talk(loop):
     say(loop, "Sadly the greenhouse door sticks")
 
 
-def test_ambiguity_goes_to_clm_in_three_tiers(tmp_path):
+T1 = {"probabilities": {"greenhouse": 0.6, "weather": 0.25, "sadly": 0.05, "none": 0.1}, "lasting": 1.5}
+
+
+def test_ambiguity_goes_to_the_judge_in_three_tiers(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    stub = SystemOneStub(cases={"greenhouse": 0.6, "weather": 0.25, "sadly": 0.05, "none": 0.1},
-                   best={"greenhouse": 0.7, "weather": 0.3}, yes={"greenhouse": 0.9})
-    judge = SystemOneJudge(CLM, api_key="k", transport=stub)
+    stub = ChatStub([T1, {"probabilities": {"greenhouse": 0.7, "weather": 0.2, "none": 0.1}},
+                     {"yes": {"greenhouse": 0.9}}])
+    judge = judge_with(stub)
     cases = find_cases(loop.katie, judge)
     assert [c.subject for c in cases] == ["greenhouse"]
-    assert cases[0].judged == "judged by CLM-8B" and cases[0].status == GREY
-    t1, t2, t3 = (c[2]["questions"] for c in stub.calls)
-    assert {q["type"] for q in t1.values()} == {"choice", "score"}  # a percentage on each, in one pass
-    assert set(t1["cases"]["criteria"]) == {"greenhouse", "weather", "sadly", "none"}
-    assert set(t2["best"]["criteria"]) == {"greenhouse", "weather", "none"}  # narrowed: "sadly" fell out
-    assert [q["type"] for q in t3.values()] == ["noul"]  # weather is under half of the best: only one asked
+    assert cases[0].judged == "judged by Nemotron 3 Ultra" and cases[0].status == GREY
     url, headers, body = stub.calls[0]
-    assert url == "http://127.0.0.1:8700/v1/systemone"
-    assert headers["Authorization"] == "Bearer k" and body["model"] == "clm-latest"
-    assert "- The greenhouse is warm" in body["state"]
+    assert url == "https://integrate.api.nvidia.com/v1/chat/completions"
+    assert headers["Authorization"] == "Bearer k"
+    assert body["model"] == "nvidia/nemotron-3-ultra-550b-a55b" and body["temperature"] == 0
+    asks = [c[2]["messages"][1]["content"] for c in stub.calls]
+    qs = [a.split("Question: ", 1)[1] for a in asks]
+    assert "- The greenhouse is warm" in asks[0]
+    assert '"greenhouse", "sadly", "weather"' in qs[0] and '"lasting"' in qs[0]  # choice + score
+    assert '"greenhouse", "weather"' in qs[1] and "sadly" not in qs[1]  # narrowed
+    assert '"yes"' in qs[2] and "weather" not in qs[2]  # under half of the best: one survivor
+    assert [t["tier"] for t in judge.tiers] == [1, 2, 3] and judge.tiers[0]["lasting"] == 1.5
     find_cases(loop.katie, judge)
     assert len(stub.calls) == 3  # the same findings are not asked twice
 
 
-def test_clm_can_keep_the_top_two_and_say_no(tmp_path):
+def test_the_judge_can_keep_the_top_two_and_say_no(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    stub = SystemOneStub(cases={"greenhouse": 0.5, "weather": 0.4}, best={"greenhouse": 0.55, "weather": 0.45},
-                   yes={"greenhouse": 0.2, "weather": 0.8})
-    cases = find_cases(loop.katie, SystemOneJudge(CLM, api_key="k", transport=stub))
+    stub = ChatStub([{"probabilities": {"greenhouse": 0.5, "weather": 0.4, "sadly": 0.0, "none": 0.1}, "lasting": 2},
+                     {"probabilities": {"greenhouse": 0.55, "weather": 0.45, "none": 0.0}},
+                     {"yes": {"greenhouse": 0.2, "weather": 0.8}}])
+    cases = find_cases(loop.katie, judge_with(stub))
     assert [c.subject for c in cases] == ["weather"]
-    assert len(stub.calls[2][2]["questions"]) == 2  # the top two reached the yes/no tier
+
+
+def test_a_fenced_reply_parses_but_prose_is_a_failed_tier(tmp_path):
+    loop = empty_loop(tmp_path)
+    grey_talk(loop)
+    fenced = "```json\n" + json.dumps(T1) + "\n```"
+    stub = ChatStub([fenced, "Greenhouse is clearly the best one.", None])
+    cases = find_cases(loop.katie, judge_with(stub))
+    # Tier 2 failed: tier 1's standing (greenhouse, weather) stays, not judged.
+    assert {c.subject for c in cases} == {"greenhouse", "weather"}
+    assert all(c.judged == "not judged (Nemotron 3 Ultra failed: TierFailed)" for c in cases)
+
+
+@pytest.mark.parametrize("bad", [
+    {"probabilities": {"greenhouse": 0.6, "weather": 0.25, "none": 0.15}, "lasting": 1},  # a candidate missing
+    {"probabilities": {"greenhouse": 1.6, "weather": 0.0, "sadly": 0.0, "none": 0.0}, "lasting": 1},  # not 0-1
+    {"probabilities": {"greenhouse": 0.6, "weather": 0.25, "sadly": 0.05, "none": 0.1}, "lasting": 7},  # score 0-2
+    {"probabilities": {"greenhouse": "high", "weather": 0, "sadly": 0, "none": 0}, "lasting": 1},
+    ["not", "an", "object"],
+])
+def test_a_reply_out_of_shape_is_a_failed_tier_never_a_guess(tmp_path, bad):
+    loop = empty_loop(tmp_path)
+    grey_talk(loop)
+    cases = find_cases(loop.katie, judge_with(ChatStub([bad])))
+    # Tier 1 failed: nothing stood before it, so every inferred case stays, not judged.
+    assert {c.subject for c in cases} == {"greenhouse", "weather", "sadly"}
+    assert all(c.status == GREY and c.judged.startswith("not judged") for c in cases)
+
+
+def test_a_failed_tier_3_keeps_tier_2s_standing(tmp_path):
+    loop = empty_loop(tmp_path)
+    grey_talk(loop)
+    stub = ChatStub([T1, {"probabilities": {"greenhouse": 0.7, "weather": 0.2, "none": 0.1}},
+                     {"yes": {"weather": 0.9}}])
+    cases = find_cases(loop.katie, judge_with(stub))
+    assert [c.subject for c in cases] == ["greenhouse"]
+    assert cases[0].judged == "not judged (Nemotron 3 Ultra failed: TierFailed)"
 
 
 def test_a_failed_judge_never_drops_a_case(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    cases = find_cases(loop.katie, SystemOneJudge(CLM, api_key="k", transport=SystemOneStub(fail=True)))
+    cases = find_cases(loop.katie, judge_with(ChatStub(fail=True)))
     assert {c.subject for c in cases} == {"greenhouse", "weather", "sadly"}
-    assert all(c.status == GREY and c.judged == "not judged (CLM-8B failed: OSError)" for c in cases)
+    assert all(c.status == GREY and c.judged == "not judged (Nemotron 3 Ultra failed: TierFailed)" for c in cases)
 
 
 def test_a_named_subject_never_waits_on_the_judge(tmp_path):
     loop = empty_loop(tmp_path)
     say(loop, "Tell me about Frankenstein's dog?")
-    stub = SystemOneStub()
-    assert [c.subject for c in find_cases(loop.katie, SystemOneJudge(CLM, api_key="k", transport=stub))] == ["dog"]
+    stub = ChatStub()
+    assert [c.subject for c in find_cases(loop.katie, judge_with(stub))] == ["dog"]
     assert stub.calls == []
 
 
 def test_judge_from_env():
     assert judge_from_env({}) is None
-    assert judge_from_env({"TYPESAFE_API_KEY": "k"}) is None  # Jev was cancelled Nov 23
-    clm = judge_from_env({"CLM_BASE_URL": "https://clm.example/", "CLM_API_KEY": "k"})
-    assert (clm.url, clm.api_key, clm.model, clm.name) == ("https://clm.example/v1/systemone", "k", "clm-latest", "CLM-8B")
-    local = judge_from_env({"CLM_BASE_URL": "http://127.0.0.1:8700/v1/systemone"})
-    assert (local.url, local.api_key) == ("http://127.0.0.1:8700/v1/systemone", None)
+    for retired in ({"TYPESAFE_API_KEY": "k"}, {"CLM_BASE_URL": "http://127.0.0.1:8700", "CLM_API_KEY": "k"}):
+        assert judge_from_env(retired) is None  # one judge, one transport
+    nim = judge_from_env({"NIM_API_KEY": "k"})
+    assert (nim.url, nim.api_key, nim.model, nim.name) == (
+        "https://integrate.api.nvidia.com/v1/chat/completions", "k",
+        "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra")
+    other = judge_from_env({"NIM_API_KEY": "k", "NIM_BASE_URL": "https://nim.example/v1/"})
+    assert other.url == "https://nim.example/v1/chat/completions"
+    assert judge_from_env({"NIM_BASE_URL": NIM}) is None  # a URL without a key is off
 
 
 # -- the connector ------------------------------------------------------------------

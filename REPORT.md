@@ -1,65 +1,64 @@
-# REPORT: OCME-003, Curator subject-finding on the case crawler method
+# REPORT: OCME-003 + 003a, Curator subject-finding on the case crawler method
 
-Branch `feat/curator-case-crawler`, off bots main `c0c9936`. Not pushed to
-main (Kiro's standing rule); Render deploys after Darren merges.
+Branch `feat/curator-case-crawler`, off bots main `c0c9936` (main `388aef8`
+merged in). Not pushed to main; Render deploys after Darren merges.
 
 ## What changed
 
 | File | Change |
 |---|---|
-| `bot/engines/curator_cases.py` (new) | The case crawler method: user turns only, newest first, 100-turn budget; EXPLICIT (named by the user) or GREY (inferred from the flow); shade counted; case file on the skill's template, dated pointers |
-| `bot/engines/curator_judge.py` (new) | CLM-8B judge (System One, `POST <CLM_BASE_URL>/v1/systemone`), three tiers: choice + score (a percentage on each), choice (best or top two), noul (yes/no) per survivor |
-| `bot/engines/curator.py` | `subjects()` is now the case crawler; docstring has the new rule; folders refile when a case file changes |
-| `bot/connector.py` | Curator files after every `/chat` turn; holds the judge (`CLM_BASE_URL`, `CLM_API_KEY` optional); `/curator/file` reports status and shade |
+| `bot/engines/curator_cases.py` (new) | The case crawler method: user turns only, newest first, 100-turn budget; EXPLICIT (named by the user) or GREY (inferred from the flow); shade counted; case file on the skill's template, dated pointers. A failed judge tier keeps the previous tier's standing |
+| `bot/engines/curator_judge.py` (new) | The judge: Nemotron 3 Ultra over chat completions, three tiers, strict JSON |
+| `bot/engines/curator.py` | `subjects()` is now the case crawler; folders refile when a case file changes |
+| `bot/connector.py` | Curator files after every `/chat` turn; holds the judge (`NIM_API_KEY`); `/curator/file` reports status and shade |
 | `skills/transcript-case-crawler/SKILL.md` (new) | The spec, next to the work |
-| tests | `tests/test_curator.py` rewritten (20 tests); four old tests that pinned 29 corpus folders now pin zero |
+| tests | `tests/test_curator.py` (27 tests); four old tests that pinned 29 corpus folders now pin zero |
 
 Scope guard: the Curator reads only `subject == "turn"`, `role == "user"`.
 A source, a folder, an ELLE question or bookkeeping is never read, so the
 corpus can never file a folder.
 
-## Live record
+## The judge (OCME-003a)
 
-| When | Entries | Folders |
-|---|---|---|
-| Before (read 2026-11-23) | 58 (KIDs 1-58) | 29, KIDs 30-58, all `curator-folder-frankenstein-*`, WILD 5 |
-| After redeploy | not yet read: waits on the merge | expected 0 |
+- Model: `nvidia/nemotron-3-ultra-550b-a55b`, read in NVIDIA's live model list on 2026-11-23.
+- Endpoint: `POST <NIM_BASE_URL>/chat/completions`. `NIM_BASE_URL` defaults to `https://integrate.api.nvidia.com/v1`. The key is in `NIM_API_KEY`, env only. Temperature 0.
+- The CLM, Jev and Jebadiah wiring is gone. One judge, one transport.
+- The tiers, each narrowing the one before:
+  1. choice + score: `{"probabilities": {...every candidate, "none"}, "lasting": 0-2}`. A candidate stands at 10% or more, at most 4.
+  2. choice: `{"probabilities": {...standing, "none"}}`. This keeps the best one, plus the runner-up when it has at least half the best's share.
+  3. noul: `{"yes": {...survivors}}`. A survivor is kept when yes is 50% or more.
+- Strict parsing: a `<think>` block and one json code fence are stripped. Anything else that is not the exact object, with every key present and every value in range, is a failed tier.
+- Failed tier: the previous tier's standing stays, marked "not judged". A failed tier 1 keeps every inferred case, GREY.
+- No key: the judge is off, and inferred cases stay GREY, "not judged".
 
 ## Tests
 
-379 passed (floor 368). `python -m compileall bot` clean.
-The dog: "Tell me about Frankenstein's dog?" files `curator-folder-dog`,
-EXPLICIT, shade 1, entry "curious, asked about Frankenstein's dog";
-"I like dogs" refiles it at shade 2 with "opinion on dogs". The corpus
-saying "dog" files nothing. Proven in tests, not live.
+386 passed (floor 379). `python -m compileall bot` is clean.
+
+- Tiers, proven against a stub transport:
+  - three tiers narrowing;
+  - top two kept, then one said no;
+  - a fenced reply parses;
+  - prose fails its tier;
+  - five out-of-shape replies fail tier 1;
+  - a failed tier 3 keeps tier 2's standing;
+  - transport down;
+  - a named subject never calls the judge;
+  - env wiring, with the retired CLM and Jev vars ignored.
+- The dog still files `curator-folder-dog`: EXPLICIT, shade 1, "curious, asked about Frankenstein's dog". "I like dogs" refiles it at shade 2. The corpus saying "dog" files nothing.
 
 ## Unproven
 
-- Live record at 29 after redeploy (needs the merge and Render).
-- The live dog turn (step 6; a test turn, the only one allowed).
-- CLM-8B live: no CLM server is set (`CLM_BASE_URL`). Tiers proven against a
-  stub transport only. With none set, inferred subjects stay GREY, marked
-  "not judged". Jev and Jebadiah were dropped (cancelled Nov 23, tech.md).
+- **Live judging.** No `NIM_API_KEY` is on this machine. A keyless call to the endpoint answered HTTP 401. No live round trip is recorded.
+- **Live record at 29 after the redeploy.** This needs the merge and Render.
+- **The live dog turn.** It is a test turn, and the only one allowed.
 
-## Flags (skill vs build, Darren's call)
+## Flags (Darren's call)
 
-1. Shade: the skill says 9 is black and "by the eighth support it is
-   black". Built as: opening instance = 1, each independent support +1,
-   so 8 supports = 9. A GREY case at 8-9 is "fact" (the skill's working
-   name).
-2. Inferred candidates are words the user repeats across two or more
-   distinct turns. That is the continuity rule, but its candidates are
-   words; CLM-8B decides which are cases. Without it the list is noisier.
-3. Named subjects come from the user's own cue words ("about X", "I like
-   X"). A question with no cue ("Did he have a dog?") is only inferred.
-4. NVIDIA hosting: tech.md says the NVIDIA free tier
-   (`https://integrate.api.nvidia.com/v1`, OpenAI-compatible). Read live
-   2026-11-23: CLM-8B is not in that model list, and CLM-8B is not a chat
-   model. It is served by `clm-serve` (Contrastive-LM/CLM, needs a GPU for
-   its Qwen3-8B encoder). The judge takes any System One URL; where it is
-   hosted is Darren's call.
-5. CLM-8B's own published evals say it is not calibrated and rarely
-   abstains. The tier cut-offs (10%, half of best, 50% yes) were not tuned
-   against it.
-6. `bot/connector.py` (830 lines) and `bot/engines/katie.py` (779) were
-   already over the ~500-line rule; not split here.
+1. **Shade:** the opening instance is 1, and each independent support adds 1. So 8 supports make 9 (black). A GREY case at 8-9 is "fact".
+2. **Inferred candidates** are words the user repeats across two or more distinct turns. The judge decides which of them are cases.
+3. **Named subjects** need the user's cue words ("about X", "I like X"). "Did he have a dog?" is only inferred.
+4. **Latency:** the Curator files after every `/chat` turn. With a key set, a turn with inferred candidates makes up to 3 calls to a 550B reasoning model, at up to 60 s each, before the reply returns. Moving the filing off the reply path would be a filing change, so it is not done here.
+5. **Free tier:** 40 requests a minute and 10,000 a day. At 3 calls a turn, that is about 13 turns a minute.
+6. **Cut-offs:** 10%, half of best and 50% yes were carried over. They are not tuned for Nemotron.
+7. **File size:** `bot/connector.py` (830 lines) and `bot/engines/katie.py` (779) are clearly over the ~500-line rule. Both were already that size. They are not split here.
