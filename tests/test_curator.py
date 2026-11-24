@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 
 import shutil
+import threading
+import time
+from unittest.mock import patch
 from pathlib import Path
 
 import pytest
@@ -366,6 +369,7 @@ def test_a_chat_turn_about_the_dog_files_the_dog_end_to_end(served):
     turn = served.chat({"message": "Tell me about Frankenstein's dog?", "persona": "Frankenstein",
                         "register": "book"})
     assert turn["engines"]["arche"]["reply"] == "stub reply"
+    assert served.curator.wait_idle()  # the Curator files on his own thread
     made = [e for e in served.entries() if e["subject"].startswith(FOLDER_PREFIX)]
     assert [e["subject"] for e in made] == ["curator-folder-dog"]
     report = served.curator_file()
@@ -380,7 +384,103 @@ def test_a_chat_turn_about_the_dog_files_the_dog_end_to_end(served):
 
 def test_curator_never_reaches_the_reply(served):
     served.chat({"message": "Tell me about the dog", "persona": "Frankenstein", "register": "book"})
+    assert served.curator.wait_idle()
     turn = served.chat({"message": "the dog again?", "persona": "Frankenstein", "register": "movie"})
+    assert served.curator.wait_idle()
     folder_ids = {e["id"] for e in served.entries() if e["subject"].startswith(FOLDER_PREFIX)}
     hits = {p["content"] for p in turn["engines"]["erie"]["provenance"]}
     assert folder_ids and not hits & folder_ids  # a persona's ERIE never serves a folder
+
+
+# -- the reply never waits for the Curator (OCME-003b) ---------------------------------
+
+
+class SlowJudgeStub:
+    """A judge double that takes `seconds` to answer, like a slow reasoning model."""
+
+    name = "slow stub"
+
+    def __init__(self, seconds):
+        self.seconds, self.started, self.done = seconds, threading.Event(), threading.Event()
+
+    def judge(self, state, candidates):
+        self.started.set()
+        time.sleep(self.seconds)
+        self.done.set()
+        return list(candidates)
+
+
+def slow_served(tmp_path, judge):
+    data = tmp_path / "entity"
+    shutil.copytree(SEED, data)
+    persona = load_cartridge(ROOT / "cartridges" / "frankenstein.json")
+    route = Route(provider="stub", model="stub-model", api_key="k", url="")
+    return conn.boot_connector(persona, data, lambda *a: "stub reply", resolve=lambda m, r: route,
+                               curator_judge=judge)
+
+
+def chat(c, message):
+    return c.handle("POST", "/chat", {"message": message, "persona": "Frankenstein", "register": "book"})
+
+
+def test_a_chat_reply_never_waits_for_the_curators_judge(tmp_path):
+    judge = SlowJudgeStub(3.0)
+    c = slow_served(tmp_path, judge)
+    chat(c, "The greenhouse is warm today")
+    assert c.curator.wait_idle()  # one mention: no flow yet, the judge is not asked
+    assert not judge.started.is_set()
+    t0 = time.monotonic()
+    turn = chat(c, "The greenhouse roof leaks")  # a flow: the judge is asked, slowly
+    took = time.monotonic() - t0
+    assert turn["engines"]["arche"]["reply"] == "stub reply"  # the same reply
+    assert took < 1.0, f"the reply waited {took:.2f}s"
+    assert judge.started.wait(2.0) and not judge.done.is_set()  # it came back mid-judgment
+    # Chat goes on while the judge thinks: the judge holds no lock.
+    t1 = time.monotonic()
+    chat(c, "Hello again")
+    assert time.monotonic() - t1 < 1.0
+    assert c.curator.wait_idle(15.0) and judge.done.is_set()
+    folders = {e["subject"]: e for e in c.entries() if e["subject"].startswith(FOLDER_PREFIX)}
+    assert "curator-folder-greenhouse" in folders  # filed, after the reply
+    assert c.loop.katie.verify_chain()[0]
+
+
+def test_a_failed_filing_never_breaks_or_delays_the_reply(tmp_path):
+    class BrokenJudgeStub:
+        name = "broken stub"
+
+        def judge(self, state, candidates):
+            raise RuntimeError("stub: down")
+
+    c = slow_served(tmp_path, BrokenJudgeStub())
+    with patch.object(curator, "file_cases", side_effect=OSError("stub: disk full")):
+        chat(c, "Tell me about the dog")
+        turn = chat(c, "the dog again")
+        assert turn["engines"]["arche"]["reply"] == "stub reply"
+        assert c.curator.wait_idle()
+    assert c.curator.last_error == "OSError: stub: disk full"
+    turns = [e for e in c.entries() if e["subject"] == "turn"]
+    assert len(turns) == 4  # every turn stands
+    # The next filing works, and a judge failure keeps the cases, not judged.
+    chat(c, "and the greenhouse, the greenhouse")
+    chat(c, "greenhouse once more")
+    assert c.curator.wait_idle() and c.curator.last_error is None
+    greenhouse = curator.latest_folders(c.loop.katie)["greenhouse"]
+    assert "- Inferred: not judged (broken stub failed: RuntimeError)" in greenhouse.content
+    assert "dog" in curator.latest_folders(c.loop.katie)
+
+
+def test_curator_file_does_not_hold_chat_while_judging(tmp_path):
+    judge = SlowJudgeStub(2.0)
+    c = slow_served(tmp_path, judge)
+    with c.lock:  # two turns recorded, no filing asked yet
+        c.loop.katie.register_turn(stamp=c.loop.tempe.stamp(), channel_id=1, role="user", content="the greenhouse one")
+        c.loop.katie.register_turn(stamp=c.loop.tempe.stamp(), channel_id=1, role="user", content="the greenhouse two")
+    t = threading.Thread(target=lambda: c.handle("POST", "/curator/file", {}))
+    t.start()
+    assert judge.started.wait(2.0)
+    t0 = time.monotonic()
+    chat(c, "hi")
+    assert time.monotonic() - t0 < 1.0
+    t.join(10.0)
+    assert c.curator.wait_idle(10.0)

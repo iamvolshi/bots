@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .curator_cases import Case, Judge, case_file, find_cases
+from .curator_cases import Case, Judge, case_file, cases_in, find_cases
 from .katie import FOLDER_PREFIX, KatieKernel, KatieRecord
 from .tempe import TempeSocket
 
@@ -58,9 +58,14 @@ def latest_folders(katie: KatieKernel) -> dict[str, KatieRecord]:
 
 def file_record(katie: KatieKernel, tempe: TempeSocket, judge: Judge | None = None) -> list[Filed]:
     """File every case. Idempotent: an unchanged folder is skipped."""
+    return file_cases(katie, tempe, subjects(katie, judge))
+
+
+def file_cases(katie: KatieKernel, tempe: TempeSocket, cases: list[Case]) -> list[Filed]:
+    """Write found cases as folders. Fast: no judge call happens here."""
     existing = latest_folders(katie)
     report: list[Filed] = []
-    for case in subjects(katie, judge):
+    for case in cases:
         index = case_file(case)
         prior = existing.get(case.subject)
         if prior is not None and prior.content == index:

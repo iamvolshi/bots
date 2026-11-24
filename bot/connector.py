@@ -90,6 +90,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from .config import ConfigError, Route, load_dotenv, REGISTERS
 from .engines import EngineLoop
 from .engines import curator
+from .curator_worker import CuratorWorker
 from .engines.erie import ErieResult
 from .engines.katie import KIDMAP_FILE, SUBJECT_REGRADE, KatieError, KatieRecord
 from .persona import Persona
@@ -200,9 +201,16 @@ class Connector:
     loop: EngineLoop
     reply_fn: ReplyFn
     resolve: Resolver = default_resolve
-    lock: threading.Lock = field(default_factory=threading.Lock)
+    # Re-entrant: chat() takes it itself, so a direct call (not through
+    # handle) still never writes beside the Curator's thread.
+    lock: threading.RLock = field(default_factory=threading.RLock)
     # Curator's judge for what counting cannot settle (Nemotron 3 Ultra); None: GREY stands.
     curator_judge: object | None = None
+    # The Curator files on his own thread; a reply never waits for him.
+    curator: CuratorWorker = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self.curator = CuratorWorker(self.loop, self.lock, judge=self.curator_judge)
 
     @property
     def kid_tag(self) -> str:
@@ -382,8 +390,12 @@ class Connector:
     # -- Curator: a tool, not a persona (no /chat, no model, no register) --
 
     def curator_file(self) -> dict:
-        """File the user's subjects; an unchanged folder is skipped."""
-        report = curator.file_record(self.loop.katie, self.loop.tempe, judge=self.curator_judge)
+        """File the user's subjects now; an unchanged folder is skipped.
+
+        Takes the lock only for its fast phases (curator_worker): never
+        call it holding the lock. /chat does not call it; it asks the
+        Curator's thread instead."""
+        report = self.curator.file_now()
         return {
             "filed": sum(1 for f in report if f.action == "filed"),
             "refiled": sum(1 for f in report if f.action == "refiled"),
@@ -404,6 +416,10 @@ class Connector:
         return {"found": erie.found, **ask_result(question, erie)}
 
     def chat(self, body: dict) -> dict:
+        with self.lock:
+            return self._chat(body)
+
+    def _chat(self, body: dict) -> dict:
         message = body.get("message")
         if not isinstance(message, str) or not message.strip():
             raise ConnectorError(400, "POST /chat needs a non-empty string 'message'")
@@ -459,9 +475,9 @@ class Connector:
             author_name=mask.name, register=register or "",
         )
         reply_record = self.loop.katie.entries()[-1]
-        # Curator watches the interaction: the user's subjects are filed
-        # after the turn, so the reply never reads a folder of its own turn.
-        self.curator_file()
+        # Curator watches the interaction: he files after the turn, on his
+        # own thread, so the reply never waits for him (Darren, Nov 23).
+        self.curator.request()
         all_lessons = self.lessons()
         injected = [l for l in all_lessons if l["detail"] in lessons_in_prompt]
         return {
@@ -534,6 +550,10 @@ class Connector:
             # model call. No secrets, no model names, no record data.
             return {"ok": True, "personas": self.slugs}
         query = parse_qs(parts.query)
+        if method == "POST" and path == "/curator/file":
+            # Outside the lock: the Curator holds it only for his fast
+            # phases, so chat goes on while his judge thinks.
+            return self.curator_file()
         with self.lock:
             if method == "GET":
                 if path == "/entries":
@@ -576,8 +596,6 @@ class Connector:
                     return self.chat(body or {})
                 if path == "/ask":
                     return self.ask(body or {})
-                if path == "/curator/file":
-                    return self.curator_file()
                 if path == "/curator/ask":
                     return self.curator_ask(body or {})
         raise ConnectorError(
@@ -833,6 +851,9 @@ def main(argv: list[str] | None = None) -> int:
         pass
     finally:
         server.server_close()
+        # A filing in flight gets a few seconds to land; a stuck judge
+        # does not hold the shutdown (the thread is a daemon).
+        connector.curator.wait_idle(5.0)
         with connector.lock:
             connector.loop.exit_append("connector shutdown")
     return 0

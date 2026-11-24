@@ -172,9 +172,30 @@ def _words(text: str) -> set[str]:
     return {singular(w) for w in words if len(w) >= 4 and w not in _NOT_SUBJECT}
 
 
+@dataclass(frozen=True)
+class Snapshot:
+    """What the Curator reads from the record, taken in one quick pass.
+
+    The user's turns (frozen records) and their KID numbers: everything
+    find_cases needs, so the judge can run with no hold on the record."""
+
+    turns: tuple[KatieRecord, ...]
+    kids: dict[str, int | None]
+
+
+def snapshot(katie: KatieKernel, budget: int = TURN_BUDGET) -> Snapshot:
+    turns = tuple(user_turns(katie, budget))
+    return Snapshot(turns, {t.event_id: katie.kid_number(t.kid) for t in turns})
+
+
 def find_cases(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
     """The user's cases, by the case crawler method. Deterministic but for the judge."""
-    turns = user_turns(katie)
+    return cases_in(snapshot(katie), judge)
+
+
+def cases_in(snap: Snapshot, judge: Judge | None = None) -> list[Case]:
+    """find_cases over a snapshot: reads no record, so it may run unlocked."""
+    turns = list(snap.turns)
     cases: dict[str, Case] = {}
     seen: dict[str, set[str]] = {}  # subject -> the words already counted (independence)
 
@@ -184,7 +205,7 @@ def find_cases(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
             return  # the same words said again: not an independent support
         seen[subject].add(said_key)
         case = cases.setdefault(subject, Case(subject))
-        case.instances.append(Instance(record.event_id, katie.kid_number(record.kid),
+        case.instances.append(Instance(record.event_id, snap.kids.get(record.event_id),
                                        _date(record), kind, said, named))
 
     # Named subjects: the user declared them, so one turn is enough.
