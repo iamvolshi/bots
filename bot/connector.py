@@ -204,7 +204,7 @@ class Connector:
     # Re-entrant: chat() takes it itself, so a direct call (not through
     # handle) still never writes beside the Curator's thread.
     lock: threading.RLock = field(default_factory=threading.RLock)
-    # Curator's judge for what counting cannot settle (Nemotron 3 Ultra); None: GREY stands.
+    # Curator's judge for what counting cannot settle (the NIM_MODEL chat model); None: GREY stands.
     curator_judge: object | None = None
     # The Curator files on his own thread; a reply never waits for him.
     curator: CuratorWorker = field(init=False, repr=False)
@@ -807,7 +807,7 @@ def main(argv: list[str] | None = None) -> int:
     route = elle_route() if elle_judge is not None else None
     elle_reasoner = make_reasoner(route) if route is not None else None
 
-    # Curator's judge (Nemotron 3 Ultra): NIM_API_KEY, NIM_BASE_URL optional.
+    # Curator's judge: NIM_API_KEY; NIM_BASE_URL and NIM_MODEL optional.
     from .engines.curator_judge import judge_from_env as curator_judge_from_env
     curator_judge = curator_judge_from_env()
     if curator_judge is None:

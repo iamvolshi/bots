@@ -1,10 +1,13 @@
-"""The Curator's judge: Nemotron 3 Ultra, in tiers, over chat completions.
+"""The Curator's judge: a chat model on NVIDIA's endpoint, in tiers.
 
-Darren, Nov 23: a strong reasoning model judges what the Curator's counting
-could not settle (which inferred words are cases). The pick is NVIDIA's
-Nemotron 3 Ultra (`nvidia/nemotron-3-ultra-550b-a55b`) on NVIDIA's free
-tier, OpenAI-compatible: POST <NIM_BASE_URL>/chat/completions. The System
-One direction (Jev, Jebadiah, CLM-8B) is closed.
+A model judges what the Curator's counting could not settle (which inferred
+words are cases), over NVIDIA's OpenAI-compatible chat completions:
+POST <NIM_BASE_URL>/chat/completions. The System One direction (Jev,
+Jebadiah, CLM-8B) is closed.
+
+The model is a deployment choice, not a code constant (Darren, Nov 24): it
+comes from NIM_MODEL. The default, used only when NIM_MODEL is unset, is
+Bolt (DEFAULT_MODEL below), NVIDIA's quick model on the same endpoint.
 
 The user's turns are the state. Three tiers, each narrowing the one before:
 
@@ -18,8 +21,10 @@ that is not that object is a failed tier, never a guess. A failed tier
 raises TierFailed carrying the previous tier's standing, so the Curator
 keeps those candidates, marked "not judged".
 
-NIM_API_KEY (env only) turns the judge on; NIM_BASE_URL overrides the URL.
-With no key the judge is off and inferred subjects stay GREY, not judged.
+NIM_API_KEY (env only) turns the judge on; NIM_BASE_URL overrides the URL;
+NIM_MODEL names the model. With no key the judge is off and inferred subjects
+stay GREY, not judged. A failed tier's reason (its tier and cause) is carried
+into the case file's "not judged" line.
 """
 from __future__ import annotations
 
@@ -30,7 +35,8 @@ import urllib.request
 from typing import Callable
 
 NIM_BASE_URL = "https://integrate.api.nvidia.com/v1"
-NIM_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+# The only model id in this file: the default when NIM_MODEL is unset.
+DEFAULT_MODEL = "nvidia/nemotron-3.5-bolt-e4b"
 CHAT_PATH = "/chat/completions"
 # Tier 1: a candidate stands at this share or more, at most TOP of them.
 TIER1_FLOOR = 0.10
@@ -55,12 +61,23 @@ class JudgeError(Exception):
     """The judge's reply is not the JSON object the tier asked for."""
 
 
+REASON_MAX = 200  # a reason long enough to diagnose, short enough for a case file line
+
+
+def _one_line(text: str) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= REASON_MAX else text[: REASON_MAX - 3] + "..."
+
+
 class TierFailed(Exception):
-    """A tier failed; `standing` is the previous tier's standing (None: no tier stood)."""
+    """A tier failed; `standing` is the previous tier's standing (None: no tier stood).
+
+    str() is "tier <n>: <cause>", on one line, so the case file names the
+    tier and the cause, not a bare exception name."""
 
     def __init__(self, tier: int, reason: str, standing: list[str] | None) -> None:
-        super().__init__(f"tier {tier} failed: {reason}")
-        self.tier, self.reason, self.standing = tier, reason, standing
+        self.tier, self.reason, self.standing = tier, _one_line(reason), standing
+        super().__init__(f"tier {tier}: {self.reason}")
 
 
 SYSTEM = (
@@ -95,13 +112,12 @@ def _probs(obj: dict, key: str, names: list[str]) -> dict[str, float]:
 class ChatJudge:
     """Three tiers over one chat-completions endpoint. Judgments are cached per ask."""
 
-    name = "Nemotron 3 Ultra"
-
-    def __init__(self, api_key: str, base_url: str = NIM_BASE_URL, model: str = NIM_MODEL,
+    def __init__(self, api_key: str, base_url: str = NIM_BASE_URL, model: str = DEFAULT_MODEL,
                  transport: Transport | None = None) -> None:
         base = base_url.rstrip("/")
         self.url = base if base.endswith(CHAT_PATH) else base + CHAT_PATH
         self.api_key, self.model = api_key, model
+        self.name = model  # the case file names the model that judged
         self.transport = transport or _http
         self._cache: dict[tuple[str, tuple[str, ...]], list[str]] = {}
         self.tiers: list[dict] = []  # the last judgment's tier answers, for the report
@@ -203,9 +219,10 @@ class ChatJudge:
 
 
 def judge_from_env(environ: dict | None = None) -> ChatJudge | None:
-    """Nemotron 3 Ultra when NIM_API_KEY is set (NIM_BASE_URL optional); else None."""
+    """The judge when NIM_API_KEY is set (NIM_BASE_URL, NIM_MODEL optional); else None."""
     env = os.environ if environ is None else environ
     key = env.get("NIM_API_KEY", "").strip()
     if not key:
         return None
-    return ChatJudge(api_key=key, base_url=env.get("NIM_BASE_URL", "").strip() or NIM_BASE_URL)
+    return ChatJudge(api_key=key, base_url=env.get("NIM_BASE_URL", "").strip() or NIM_BASE_URL,
+                     model=env.get("NIM_MODEL", "").strip() or DEFAULT_MODEL)

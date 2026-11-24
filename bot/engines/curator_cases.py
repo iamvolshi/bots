@@ -18,7 +18,7 @@ subject only when the user brings it up.
   said again) darkens it by one. By the eighth support it is 9, black.
   A GREY case in the 8-9 band is fact.
 - Where counting cannot settle it (is an inferred word a case at all?),
-  the findings go to the judge (curator_judge, Nemotron 3 Ultra), in tiers.
+  the findings go to the judge (curator_judge, the NIM_MODEL chat model), in tiers.
 """
 from __future__ import annotations
 
@@ -233,7 +233,9 @@ def cases_in(snap: Snapshot, judge: Judge | None = None) -> list[Case]:
             # A failed tier keeps the previous tier's standing (TierFailed).
             standing = getattr(exc, "standing", None)
             kept = inferred if standing is None else [w for w in inferred if w in standing]
-            how = f"not judged ({judge.name} failed: {type(exc).__name__})"
+            # The reason rides along (OCME-001-hack): the tier and the cause.
+            why = " ".join(str(exc).split())[:240]
+            how = f"not judged ({judge.name} failed: {type(exc).__name__}" + (f": {why})" if why else ")")
     for w in kept:
         for t in reversed(counts[w]):  # oldest first, so the opening instance is the first said
             add(w, t, _kind(t.content), w, False)

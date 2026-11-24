@@ -209,7 +209,7 @@ def test_folders_stay_out_of_the_persona_pool(tmp_path):
     assert not pool_ids & {f.event_id for f in folders(loop.katie)}
 
 
-# -- the judge: Nemotron 3 Ultra, in tiers -------------------------------------------
+# -- the judge: the NIM_MODEL chat model, in tiers -------------------------------------------
 
 
 NIM = "https://integrate.api.nvidia.com/v1"
@@ -254,11 +254,11 @@ def test_ambiguity_goes_to_the_judge_in_three_tiers(tmp_path):
     judge = judge_with(stub)
     cases = find_cases(loop.katie, judge)
     assert [c.subject for c in cases] == ["greenhouse"]
-    assert cases[0].judged == "judged by Nemotron 3 Ultra" and cases[0].status == GREY
+    assert cases[0].judged == "judged by nvidia/nemotron-3.5-bolt-e4b" and cases[0].status == GREY
     url, headers, body = stub.calls[0]
     assert url == "https://integrate.api.nvidia.com/v1/chat/completions"
     assert headers["Authorization"] == "Bearer k"
-    assert body["model"] == "nvidia/nemotron-3-ultra-550b-a55b" and body["temperature"] == 0
+    assert body["model"] == "nvidia/nemotron-3.5-bolt-e4b" and body["temperature"] == 0
     asks = [c[2]["messages"][1]["content"] for c in stub.calls]
     qs = [a.split("Question: ", 1)[1] for a in asks]
     assert "- The greenhouse is warm" in asks[0]
@@ -288,7 +288,8 @@ def test_a_fenced_reply_parses_but_prose_is_a_failed_tier(tmp_path):
     cases = find_cases(loop.katie, judge_with(stub))
     # Tier 2 failed: tier 1's standing (greenhouse, weather) stays, not judged.
     assert {c.subject for c in cases} == {"greenhouse", "weather"}
-    assert all(c.judged == "not judged (Nemotron 3 Ultra failed: TierFailed)" for c in cases)
+    assert all(c.judged == "not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 2: JudgeError: the message is not one JSON object)"
+               for c in cases)
 
 
 @pytest.mark.parametrize("bad", [
@@ -314,7 +315,8 @@ def test_a_failed_tier_3_keeps_tier_2s_standing(tmp_path):
                      {"yes": {"weather": 0.9}}])
     cases = find_cases(loop.katie, judge_with(stub))
     assert [c.subject for c in cases] == ["greenhouse"]
-    assert cases[0].judged == "not judged (Nemotron 3 Ultra failed: TierFailed)"
+    assert cases[0].judged == ("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 3: "
+                               "JudgeError: 'yes' must hold exactly ['greenhouse'])")
 
 
 def test_a_failed_judge_never_drops_a_case(tmp_path):
@@ -322,7 +324,30 @@ def test_a_failed_judge_never_drops_a_case(tmp_path):
     grey_talk(loop)
     cases = find_cases(loop.katie, judge_with(ChatStub(fail=True)))
     assert {c.subject for c in cases} == {"greenhouse", "weather", "sadly"}
-    assert all(c.status == GREY and c.judged == "not judged (Nemotron 3 Ultra failed: TierFailed)" for c in cases)
+    assert all(c.status == GREY and c.judged == "not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 1: OSError: stub: down)"
+               for c in cases)
+
+
+def test_a_failed_tier_names_its_tier_and_cause_in_the_case_file(tmp_path):
+    loop = empty_loop(tmp_path)
+    grey_talk(loop)
+    curator.file_record(loop.katie, loop.tempe, judge=judge_with(ChatStub([T1, "Greenhouse, obviously."])))
+    line = next(l for l in curator.latest_folders(loop.katie)["greenhouse"].content.splitlines()
+                if l.startswith("- Inferred:"))
+    assert line == ("- Inferred: not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 2: "
+                    "JudgeError: the message is not one JSON object)")
+    assert line != "- Inferred: not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed)"  # a bare TierFailed is a fail
+
+
+def test_a_long_cause_stays_on_one_short_line(tmp_path):
+    loop = empty_loop(tmp_path)
+    grey_talk(loop)
+
+    def boom(url, headers, body):
+        raise OSError("line one\nline two " + "x" * 500)
+    [case] = [c for c in find_cases(loop.katie, judge_with(boom)) if c.subject == "greenhouse"]
+    assert "\n" not in case.judged and len(case.judged) < 320
+    assert case.judged.startswith("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 1: OSError: line one line two x")
 
 
 def test_a_named_subject_never_waits_on_the_judge(tmp_path):
@@ -340,7 +365,9 @@ def test_judge_from_env():
     nim = judge_from_env({"NIM_API_KEY": "k"})
     assert (nim.url, nim.api_key, nim.model, nim.name) == (
         "https://integrate.api.nvidia.com/v1/chat/completions", "k",
-        "nvidia/nemotron-3-ultra-550b-a55b", "Nemotron 3 Ultra")
+        "nvidia/nemotron-3.5-bolt-e4b", "nvidia/nemotron-3.5-bolt-e4b")
+    swapped = judge_from_env({"NIM_API_KEY": "k", "NIM_MODEL": "some/other-model"})
+    assert (swapped.model, swapped.name) == ("some/other-model", "some/other-model")  # one env var, no code change
     other = judge_from_env({"NIM_API_KEY": "k", "NIM_BASE_URL": "https://nim.example/v1/"})
     assert other.url == "https://nim.example/v1/chat/completions"
     assert judge_from_env({"NIM_BASE_URL": NIM}) is None  # a URL without a key is off
@@ -466,7 +493,7 @@ def test_a_failed_filing_never_breaks_or_delays_the_reply(tmp_path):
     chat(c, "greenhouse once more")
     assert c.curator.wait_idle() and c.curator.last_error is None
     greenhouse = curator.latest_folders(c.loop.katie)["greenhouse"]
-    assert "- Inferred: not judged (broken stub failed: RuntimeError)" in greenhouse.content
+    assert "- Inferred: not judged (broken stub failed: RuntimeError: stub: down)" in greenhouse.content
     assert "dog" in curator.latest_folders(c.loop.katie)
 
 

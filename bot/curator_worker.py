@@ -6,7 +6,7 @@ filing. It runs in three phases so the slow part never holds the record:
 
 1. snapshot, under the connector lock: the user's turns (fast);
 2. find the cases, judge included, with NO lock held: the Curator's own
-   model calls on his own key and connection (Nemotron 3 Ultra), which may
+   model calls on his own key and connection (the NIM_MODEL chat model), which may
    take minutes, while chat goes on;
 3. file the folders, under the connector lock (fast).
 

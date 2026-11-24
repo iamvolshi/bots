@@ -11,7 +11,7 @@ user's own turns, newest first; a subject named by the user is EXPLICIT,
 one inferred from the flow is GREY; shade is counted. The scope (Darren,
 Nov 23) is the user's life only: a book, a chapter, a letter or any
 ingested source never becomes a folder on its own. Where counting cannot
-settle a case, the judge (curator_judge: Nemotron 3 Ultra, in tiers) decides.
+settle a case, the judge (curator_judge: the NIM_MODEL chat model, in tiers) decides.
 
 Append-only (Darren, Nov 22): a folder is never edited. When a case file
 changes, filing writes a NEW folder entry whose `supersedes` names the
