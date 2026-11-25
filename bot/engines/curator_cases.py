@@ -245,6 +245,22 @@ def cases_in(snap: Snapshot, judge: Judge | None = None) -> list[Case]:
     return sorted(cases.values(), key=lambda c: c.subject)
 
 
+_POINTER = re.compile(r"\(turn KID [^,()]*, ([^()\s]+)\)$")
+
+
+def pointers(content: str) -> list[str]:
+    """The event ids a case file's entries point at, in order, once each.
+
+    Reads the lines case_file writes ("... (turn KID 31, <event id>)"); a
+    folder written by an older rule has none, and answers []."""
+    out: list[str] = []
+    for line in content.splitlines():
+        m = _POINTER.search(line.strip())
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
+
+
 def case_file(case: Case) -> str:
     """The case file, on the skill's template: dated pointers, never copies."""
     dates = [i.date for i in case.instances]

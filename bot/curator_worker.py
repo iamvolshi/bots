@@ -35,6 +35,8 @@ class CuratorWorker:
         self._thread: threading.Thread | None = None
         self.last_error: str | None = None
         self.runs = 0
+        # Called after every filing that landed (the record mirror's cue).
+        self.on_filed = None
 
     # -- the filing, in three phases ------------------------------------------
 
@@ -69,6 +71,8 @@ class CuratorWorker:
             try:
                 report = self.file_now()
                 self.last_error = None
+                if self.on_filed is not None:
+                    self.on_filed()
                 self.log.info("curator filed: %s", ", ".join(f"{f.subject}={f.action}" for f in report) or "nothing")
             except Exception as exc:  # never reaches a reply: logged, the turn stands
                 self.last_error = f"{type(exc).__name__}: {exc}"

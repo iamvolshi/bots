@@ -4,3 +4,5 @@ discord.py>=2.3,<3
 aiohttp>=3.9,<4
 pytest>=8
 pytest-asyncio>=0.23
+# The record's durable copy (bot/record_store.py, RECORD_STORE_URL); unused when unset.
+psycopg[binary]>=3.1
