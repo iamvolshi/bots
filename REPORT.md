@@ -1,65 +1,58 @@
-# REPORT: OCME-001-hack, the Curator judge's model is an env var
+# REPORT: OCME-003-hack, the Curator's folders survive a restart
 
-Branch `feat/judge-model-env`, off bots main `35d5fe9` (the Curator case
-crawler, its judge and its own filing thread, OCME-003/003a/003b). Not
-merged: the merge happens after verification.
+Branch `feat/curator-folders-persist`, off bots main `2bc03a7`. Not merged.
 
-## What changed
+## Why they vanish
 
-| File | Change |
+`hackenstein-connector` is on Render's free plan, which has no disk. The
+record is files in `data_dir`:
+
+1. A restart wipes `data_dir`.
+2. The next boot finds no `k-record.jsonl` and copies the seed in.
+3. Every Curator folder is gone.
+
+Read live on 2026-11-25: 29 entries, 0 folders.
+
+## The store picked: an external Postgres, not a Render disk
+
+- **Why not a Render disk:** it needs a paid plan, so it costs money, and that is Darren's call. A free Postgres (Supabase or Neon) costs nothing.
+- **How it works:** `bot/record_store.py` keeps a byte-exact copy of the four record files (`k-record.jsonl`, `katie-state.json`, `tempe-state.json`, the kidmap) in one table, `hackenstein_record_chunks`.
+- **What stays the same:** the record format, the seed rule, KIDs 1-29 and the filing rule.
+
+| When | What happens |
 |---|---|
-| `bot/engines/curator_judge.py` | Model from `NIM_MODEL`; `DEFAULT_MODEL = "nvidia/nemotron-3.5-bolt-e4b"` only when unset; `judge_from_env` passes it through; the judge's `name` is the model id; `TierFailed` reads "tier N: cause" on one line (200 chars max); docstring names the env var and the default |
-| `bot/engines/curator_cases.py` | The "not judged" line carries the reason (one line, needed: the line is written here) |
-| `bot/connector.py`, `bot/curator_worker.py`, `bot/engines/curator.py` | Comments only: "Nemotron 3 Ultra" replaced by the env var |
-| `tests/test_curator.py` | Bolt default, `NIM_MODEL` swap, reasons in every failure path, 2 new tests |
+| Boot, before the seed check | No live record, and the store has one: the files are written back, then the seed check finds a live record and copies nothing |
+| After a `/chat` turn, a filing, the boot and shutdown | `RecordMirror` (its own thread) reads the files under the lock and uploads outside it, in one transaction. Append-only files send only their new tail |
+| The stored record is not the head of the live one | The sync stops with `RecordMismatch`. A fresh seed or another machine's record never overwrites the durable copy |
+| The store is unreadable at boot | Not used at all for that process, with a warning. Local files only, as before |
+| A mirror write fails | Logged. The reply and the filing stand, and the next sync retries |
+| `RECORD_STORE_URL` unset | Nothing changes |
 
-Tiers, strict JSON parsing, the failed-tier fallback, the filing rule, shade
-counting and the record are unchanged.
-
-## Model and endpoint
-
-| Env var | Value |
-|---|---|
-| `NIM_MODEL` | default `nvidia/nemotron-3.5-bolt-e4b` (the only model id in `curator_judge.py`) |
-| `NIM_BASE_URL` | default `https://integrate.api.nvidia.com/v1`, `POST .../chat/completions` |
-| `NIM_API_KEY` | env only; turns the judge on |
-
-Case files now read "judged by nvidia/nemotron-3.5-bolt-e4b", or, on a failed
-tier, for example: "not judged (nvidia/nemotron-3.5-bolt-e4b failed:
-TierFailed: tier 2: JudgeError: the message is not one JSON object)".
+Also: `/entries` now sends `case_file` (the event ids a folder's case file
+points at) on Curator folder entries only, so the app can count and open
+them. The folder content is not served. `render.yaml` gains a
+`RECORD_STORE_URL` row (`sync: false`), and `requirements.txt` gains
+`psycopg[binary]`.
 
 ## Tests
 
-391 passed (floor 389). Stub transport: three tiers narrowing, top two kept,
-a fenced reply, prose fails, five out-of-shape replies, a failed tier 3 keeps
-tier 2's standing, transport down, the reason in the case file, a long cause
-stays one short line, `NIM_MODEL` swaps the model. The dog test passes.
+403 passed (391 before). New: `tests/test_record_store.py`, 12 tests.
+- Two of them run on real Postgres when `RECORD_STORE_TEST_URL` is set. Run 2026-11-25 on a local Postgres 16 in Docker: they pass.
+- **The restart test:** file the dog folder, delete the data dir, then boot on a fresh dir through the store. Every entry is back byte for byte, the dog folder and its `case_file` are there, the chain verifies, KIDs 1-29 are untouched, and the seed did not copy.
 
-## Live (2026-11-24, NVIDIA endpoint, default model, `NIM_MODEL` unset)
+## The Render restart proof: not done
 
-Tiers, on three turns about a greenhouse, the weather and "sadly":
+The order asks for a real Render restart. This machine has no Render access,
+and the service deploys from main. To run it:
 
-| Tier | Bolt answered | Time |
-|---|---|---|
-| 1 choice + score | greenhouse 0.8, sadly 0.05, weather 0.1, none 0.05; lasting 2 | 1.23 s |
-| 2 choice | greenhouse 0.6, weather 0.3, none 0.1: top two kept | 1.30 s |
-| 3 noul | greenhouse 0.9, weather 0.7 | 0.54 s |
-
-Result: greenhouse and weather judged cases, "sadly" dropped. Every reply
-parsed strictly; 0 reasoning tokens.
-
-Potato, end to end through the Curator thread (two `/chat` turns, chat
-reply stubbed): "We had potato soup tonight", "The potato harvest was small
-this year". Replies came back in 0.07 s and 0.06 s. Bolt: tier 1 potato 1.0,
-lasting 0.0; tier 3 yes 0.0. The judge dropped potato: no folder, no error.
-
-## Other model ids found, left alone
-
-- `cartridges/archetron.json`: `"model_name": "nvidia/nemotron-3.5-bolt-e4b"` (ARCHETRON's persona model, a config file).
-- `tests/test_bot.py:61` asserts that cartridge value.
-- `bot/model.py:3, 151`: comments naming Nemotron 3.5 Bolt.
+1. Make a free Postgres and copy its URL.
+2. Set `RECORD_STORE_URL` on `hackenstein-connector` (Render > Environment).
+3. Deploy this branch.
+4. Ask the dog question once, then wait a minute.
+5. Restart the service (Render > Manual Deploy > Restart service).
+6. Run `GET /entries`. `curator-folder-dog` and its `case_file` must still be there.
 
 ## Unproven
 
-- Live on Render: `NIM_API_KEY` (and `NIM_MODEL`, if not Bolt) must be set on `hackenstein-connector`; not checked from here.
-- Why Ultra failed on Nov 24: not re-run. The next failure names its tier and cause.
+- **The Render restart** (above).
+- **A turn in flight** when the restart hits. The mirror runs after the turn; a restart in that second loses that one turn. On a normal shutdown, the last writes are synced.

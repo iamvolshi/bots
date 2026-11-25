@@ -23,7 +23,7 @@ services:
       - key: CONNECTOR_HOST
         value: 0.0.0.0
       - key: CONNECTOR_ALLOW_ORIGINS
-        value: https://hackenstein.netlify.app,https://iamvolshi.github.io
+        value: https://hackenstein.netlify.app,https://iamvolshi.github.io,https://hackenstein-demo.netlify.app
       - key: META_MODEL_API_KEY
         sync: false
       - key: INCEPTION_API_KEY
@@ -33,6 +33,11 @@ services:
       - key: OPENROUTER_API_KEY
         sync: false
       - key: NVIDIA_API_KEY
+        sync: false
+      # The record's durable copy (bot/record_store.py): a Postgres URL. Set
+      # it and a restart brings the live record (and the Curator's folders)
+      # back instead of re-seeding. Unset: local files only, as before.
+      - key: RECORD_STORE_URL
         sync: false
       # ELLE's judgment route (config.elle_route): not secrets, so plain rows.
       # The key is SUBQ_API_KEY above. Unset ELLE_PROVIDER = ELLE rules-only.

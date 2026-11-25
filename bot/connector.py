@@ -91,8 +91,10 @@ from .config import ConfigError, Route, load_dotenv, REGISTERS
 from .engines import EngineLoop
 from .engines import curator
 from .curator_worker import CuratorWorker
+from .record_store import RecordMirror, restore as restore_record, store_from_env
 from .engines.erie import ErieResult
-from .engines.katie import KIDMAP_FILE, SUBJECT_REGRADE, KatieError, KatieRecord
+from .engines.katie import FOLDER_PREFIX, KIDMAP_FILE, SUBJECT_REGRADE, KatieError, KatieRecord
+from .engines.curator_cases import pointers as curator_pointers
 from .persona import Persona
 from . import hosting
 from . import masks as mask_seam
@@ -158,6 +160,10 @@ def map_entry(record: KatieRecord, kid_number: int | None) -> dict:
         "prev_hash": record.prev_hash,
         # Which persona voice spoke this turn ("" = none: user turns, sources).
         "register": record.register,
+        # A Curator folder only: the event ids its case file points at, so a
+        # reader can count and open them (the content itself is not served).
+        **({"case_file": curator_pointers(record.content)}
+           if record.subject.startswith(FOLDER_PREFIX) else {}),
     }
 
 
@@ -209,8 +215,16 @@ class Connector:
     # The Curator files on his own thread; a reply never waits for him.
     curator: CuratorWorker = field(init=False, repr=False)
 
+    # The record's durable copy (record_store); None: local files only.
+    mirror: RecordMirror | None = None
+
     def __post_init__(self) -> None:
         self.curator = CuratorWorker(self.loop, self.lock, judge=self.curator_judge)
+        self.curator.on_filed = self._mirror
+
+    def _mirror(self) -> None:
+        if self.mirror is not None:
+            self.mirror.request()
 
     @property
     def kid_tag(self) -> str:
@@ -396,6 +410,7 @@ class Connector:
         call it holding the lock. /chat does not call it; it asks the
         Curator's thread instead."""
         report = self.curator.file_now()
+        self._mirror()
         return {
             "filed": sum(1 for f in report if f.action == "filed"),
             "refiled": sum(1 for f in report if f.action == "refiled"),
@@ -478,6 +493,7 @@ class Connector:
         # Curator watches the interaction: he files after the turn, on his
         # own thread, so the reply never waits for him (Darren, Nov 23).
         self.curator.request()
+        self._mirror()
         all_lessons = self.lessons()
         injected = [l for l in all_lessons if l["detail"] in lessons_in_prompt]
         return {
@@ -739,9 +755,11 @@ def boot_connector(
     elle_judge: Callable[[str, str], str] | None = None,
     elle_reasoner: Callable[[str], str] | None = None,
     curator_judge: object | None = None,
+    record_store: object | None = None,
 ) -> Connector:
     """Boot ONE loop on `data_dir` for all `masks`. The loop holds no
     voice. `elle_judge` judges ELLE's lesson candidates (None: rules-only).
+    `record_store` keeps a durable copy of the record files (record_store).
     Raises KatieError on a tampered record: fail closed."""
     masks = (masks,) if isinstance(masks, Persona) else tuple(masks)
     log = logger or logging.getLogger("connector")
@@ -754,6 +772,8 @@ def boot_connector(
     )
     connector = Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve,
                           curator_judge=curator_judge)
+    if record_store is not None:
+        connector.mirror = RecordMirror(data_dir, record_store, connector.lock, SEED_FILES)
     # Curator files the user's subjects once the record is in: the seed is
     # corpus, never a subject, so a fresh boot files no folder.
     filed = connector.curator_file()
@@ -785,6 +805,19 @@ def main(argv: list[str] | None = None) -> int:
                 f"records that the shared entity ({data_dir}) does not load",
                 file=sys.stderr, flush=True,
             )
+    # The durable copy first (RECORD_STORE_URL): a restart on an ephemeral
+    # disk brings the live record back, and the seed check below then finds
+    # it and copies nothing. A store that cannot be read is not used at all,
+    # so a fresh seed can never be mirrored over the durable record.
+    record_store = None
+    try:
+        record_store = store_from_env()
+        if record_store is not None and restore_record(data_dir, record_store, SEED_FILES):
+            print(f"k-record restored from the record store into {data_dir}", flush=True)
+    except Exception as exc:
+        record_store = None
+        print(f"warning: record store unreadable, running on local files only: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
     if seed_live_record(data_dir):
         print(f"k-record seeded from {SEED_DIR} into {data_dir}", flush=True)
 
@@ -818,7 +851,8 @@ def main(argv: list[str] | None = None) -> int:
     # anything else is set up.
     try:
         connector = boot_connector(masks, data_dir, no_model, logger, elle_judge=elle_judge,
-                                   elle_reasoner=elle_reasoner, curator_judge=curator_judge)
+                                   elle_reasoner=elle_reasoner, curator_judge=curator_judge,
+                                   record_store=record_store)
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3
@@ -856,6 +890,12 @@ def main(argv: list[str] | None = None) -> int:
         connector.curator.wait_idle(5.0)
         with connector.lock:
             connector.loop.exit_append("connector shutdown")
+        if connector.mirror is not None:
+            try:  # the last writes, before the disk goes away
+                connector.mirror.wait_idle(5.0)
+                connector.mirror.sync_now()
+            except Exception as exc:
+                print(f"warning: record mirror at shutdown: {exc}", file=sys.stderr, flush=True)
     return 0
 
 
