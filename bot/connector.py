@@ -496,6 +496,11 @@ class Connector:
         self._mirror()
         all_lessons = self.lessons()
         injected = [l for l in all_lessons if l["detail"] in lessons_in_prompt]
+        # ELLE's question work this turn: present on every turn, even when
+        # every list is empty, so the turn can show she ran her turn.
+        elle_work = self.loop.last_question_work
+        if elle_work is None:
+            elle_work = {"opened": [], "closed": [], "reasoned": 0, "changed": []}
         return {
             "message": message,
             # The provider + model that actually served this turn.
@@ -519,6 +524,7 @@ class Connector:
                     "injected": injected,
                     "held": [],
                 },
+                "elle_work": elle_work,
                 "katie": [
                     {
                         "kid": self._kid_of(r),

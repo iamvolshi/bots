@@ -103,6 +103,9 @@ def test_chat_shape_and_records_two_turns(served):
     assert turn["engines"]["arche"]["reply"] == "heard: hello there"
     assert turn["engines"]["lessons_in_prompt"]["injected"] == []
     assert turn["engines"]["lessons_in_prompt"]["held"] == []
+    # ELLE's question work is reported on every turn, even when she had
+    # nothing to open, close or reason over: an empty report, not an absence.
+    assert turn["engines"]["elle_work"] == {"opened": [], "closed": [], "reasoned": 0, "changed": []}
     assert "links" not in turn
     katie = turn["engines"]["katie"]
     recs = records(c)

@@ -160,6 +160,8 @@ class EngineLoop:
     elle_reasoner: Callable[[str], str] | None = None
     # The last reasoning request as the model received it (None: none yet).
     last_reasoning: str | None = field(default=None, init=False)
+    # What ELLE did with her open questions on the last turn (None: no turn yet).
+    last_question_work: dict | None = field(default=None, init=False)
     tempe: TempeSocket = field(init=False)
     katie: KatieKernel = field(init=False)
     erie: ErieRetriever = field(init=False)
@@ -376,17 +378,42 @@ class EngineLoop:
         for s in self.elle.supersessions(history=pool):
             self.elle.supersede(s.old_lesson, s.new_lesson, day=stamp.absolute_day, tick=stamp.tick)
             self.katie.revoke(stamp=self.tempe.stamp(), event_id=s.event_id, reason=s.reason)
-        self.work_questions()
+        self.last_question_work = self.work_questions()
         return new
 
-    def work_questions(self) -> None:
+    def work_questions(self) -> dict:
         """ELLE's open questions: a folder for each held candidate, then one
-        sectioned reasoning pass over the open pile (when a reasoner is set)."""
-        elle_questions.open_questions(self.katie, self.tempe, self.elle.held())
+        sectioned reasoning pass over the open pile (when a reasoner is set).
+
+        Returns what ELLE did with her questions this turn, so the turn can
+        report it: the folders opened and closed, how many open questions
+        the reasoning pass covered, and the ones it changed (with their new
+        state). An empty pile and no reasoner is an empty report, not an
+        absence: ELLE ran her turn either way.
+        """
+        changed = elle_questions.open_questions(self.katie, self.tempe, self.elle.held())
+        opened = [q for q in changed if q.closed is None]
+        closed = [q for q in changed if q.closed is not None]
+        reasoned = 0
+        worked: list[dict] = []
         if self.elle_reasoner is not None:
+            pile = elle_questions.open_pile(self.katie)
             done = elle_questions.reason(self.katie, self.tempe, self.elle_reasoner)
             if done is not None:
                 self.last_reasoning = done.request
+                reasoned = len(pile[: elle_questions.MAX_SECTIONS])
+                by_number = {q.number: q for q in elle_questions.questions_in(self.katie)}
+                worked = [
+                    {"number": n, "question": by_number[n].question, "state": by_number[n].state}
+                    for n in done.changed
+                    if n in by_number
+                ]
+        return {
+            "opened": [{"number": q.number, "question": q.question} for q in opened],
+            "closed": [{"number": q.number, "question": q.question} for q in closed],
+            "reasoned": reasoned,
+            "changed": worked,
+        }
 
     def _promote_sources(self) -> None:
         """ELLE's standing pass over the known sources; KATIE appends each promotion.

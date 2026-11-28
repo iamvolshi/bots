@@ -245,3 +245,42 @@ def test_get_questions_serves_the_folders_and_the_sectioned_request(tmp_path):
     assert q["subject"] == "elle-question-1" and isinstance(q["kid"], int)
     assert got["reasoning"] == reasoner.requests[-1]
     assert "=== SECTION q1 ===" in got["reasoning"]
+
+
+# -- the turn report ------------------------------------------------------------
+
+
+def test_question_work_is_reported_on_the_loop(tmp_path):
+    loop = EngineLoop(data_dir=tmp_path / "e", elle_judge=gray_judge)
+    loop.boot()
+    say(loop, "hello there")
+    assert loop.last_question_work == {"opened": [], "closed": [], "reasoned": 0, "changed": []}
+    say(loop, "I love prog rock")
+    assert loop.last_question_work == {
+        "opened": [{"number": 1, "question": "Is it so: Darren loves prog rock?"}],
+        "closed": [],
+        "reasoned": 0,
+        "changed": [],
+    }
+
+
+def test_chat_reports_elle_question_work_every_turn(tmp_path):
+    reasoner = Reasoner(block("q1", "suspicion", observations="noted"))
+    persona = load_cartridge(ROOT / "cartridges" / "frankenstein.json")
+    route = Route(provider="stub", model="stub-model", api_key="<redacted>", url="")
+    c = conn.boot_connector(persona, tmp_path / "entity", lambda *a: "Noted.", resolve=lambda m, r: route,
+                            elle_judge=gray_judge, elle_reasoner=reasoner)
+    turn = c.chat({"message": "I love prog rock", "persona": "Frankenstein", "register": "book"})
+    work = turn["engines"]["elle_work"]
+    assert work["opened"] == [{"number": 1, "question": "Is it so: Audit UI loves prog rock?"}]
+    assert work["closed"] == []
+    assert work["reasoned"] == 1
+    assert work["changed"] == [
+        {"number": 1, "question": "Is it so: Audit UI loves prog rock?", "state": "suspicion"}
+    ]
+    # The next turn opens nothing new, but ELLE still reasons over the pile:
+    # the report stays present, so the turn still shows her working.
+    turn2 = c.chat({"message": "and now?", "persona": "Frankenstein", "register": "book"})
+    assert turn2["engines"]["elle_work"] == {
+        "opened": [], "closed": [], "reasoned": 1, "changed": [],
+    }
