@@ -132,9 +132,20 @@ async def generate_reply(
     if engine_context:
         messages.append({"role": "system", "content": engine_context})
     # History turns carry day/tick provenance keys in addition to
-    # role/content; strip those before sending to the model.
+    # role/content; strip those before sending to the model. A turn's
+    # voice rides as a [register] tag on its content, so the model can
+    # tell one voice's turns from another's instead of echoing them as
+    # its own. Turns with no voice (user turns, unregistered replies)
+    # carry no tag.
     clean_history = [
-        {"role": turn["role"], "content": turn["content"]}
+        {
+            "role": turn["role"],
+            "content": (
+                f"[{turn['register']}] {turn['content']}"
+                if turn.get("register")
+                else turn["content"]
+            ),
+        }
         for turn in (history or [])
         if "role" in turn and "content" in turn
     ]

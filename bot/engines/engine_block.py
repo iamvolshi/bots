@@ -148,6 +148,10 @@ def erie_text(erie: ErieResult, query: str, meta: dict[str, HitMeta]) -> str:
         elif heading:
             tags.append(heading)
         tags.append(f"said by {hit.author_name or 'unknown speaker'}")
+        # A turn's voice, when it has one: without it the model reads
+        # another voice's words as its own and echoes them.
+        if hit.register:
+            tags.append(f"voice [{hit.register}]")
         if m is not None:
             tags.append(authority_label(m.authority))
         lines.append(f'{n}. [{" | ".join(tags)}] "{"... " if before else ""}{words}{" ..." if after else ""}"')

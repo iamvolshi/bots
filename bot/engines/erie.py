@@ -45,6 +45,8 @@ class ErieHit:
     kid: str = ""
     event_id: str = ""
     author_name: str = ""
+    # Which persona voice spoke ("movie", "book", "young-frankenstein", "").
+    register: str = ""
 
 
 @dataclass
@@ -102,6 +104,7 @@ class ErieRetriever:
                         kid=str(turn.get("kid", "")),
                         event_id=str(turn.get("event_id", "")),
                         author_name=str(turn.get("author_name", "")),
+                        register=str(turn.get("register", "")),
                     ),
                 )
             )

@@ -222,6 +222,9 @@ class EngineLoop:
                 "role": t.role,
                 "content": t.content,
                 "speaker": t.author_name,
+                # Which persona voice spoke, so the model can tell one
+                # voice's turns from another's instead of echoing them.
+                "register": t.register,
                 "day": t.day,
                 "tick": t.tick,
             }
@@ -269,6 +272,8 @@ class EngineLoop:
                 "kid": t.kid,
                 "event_id": t.event_id,
                 "author_name": t.author_name,
+                # Which persona voice spoke, so a hit names its voice.
+                "register": t.register,
             }
             for t in records
             if t.content
@@ -352,8 +357,10 @@ class EngineLoop:
             content=reply,
             author_name=author_name,
             trigger="reply",
-            # Which persona voice spoke, stamped on the record only (never
-            # in the chat, never in the history the model sees).
+            # Which persona voice spoke, stamped on the record. The
+            # history the model sees names the voice ([movie], [book],
+            # [young-frankenstein]) so one voice does not echo another's
+            # turns as its own; it never carries a KID or event id.
             register=register,
         )
         revoked = self.katie.revoked()

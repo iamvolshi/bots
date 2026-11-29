@@ -101,6 +101,24 @@ def test_erie_hits_each_on_their_own_line_with_provenance_first(tmp_path):
     assert "I demand a creature of another sex, but as hideous as myself" in heads[0]
 
 
+def test_an_erie_hit_names_the_voice_that_spoke_it(tmp_path):
+    from bot.engines.erie import ErieHit, ErieResult
+
+    hit = ErieHit(day=20786, tick=604, text="Ughhh... Me awaken... long time ago.",
+                  kid="K1", event_id="e1", author_name="Frankenstein", register="movie")
+    plain = ErieHit(day=20786, tick=603, text="When did you awaken?",
+                    kid="K2", event_id="e2", author_name="Darren")
+    erie = ErieResult(found=True, hits=[hit, plain])
+    meta = {
+        "e1": engine_block.HitMeta(kid_number=1, subject="turn", authority=5),
+        "e2": engine_block.HitMeta(kid_number=2, subject="turn", authority=5),
+    }
+    text = engine_block.erie_text(erie, "awaken", meta)
+    assert "voice [movie]" in text
+    # Only the spoken turn carries a voice tag.
+    assert text.count("voice [") == 1
+
+
 def test_a_passage_is_whole_sentences_and_verbatim(tmp_path):
     ctx = run(seeded_loop(tmp_path), QUESTION)
     entry = next(e for e in ctx_entries(tmp_path) if e.subject == "frankenstein-chapter-16")

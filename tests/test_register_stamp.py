@@ -1,9 +1,11 @@
-"""Which persona voice spoke is stamped on the record, never shown in the chat.
+"""Which persona voice spoke is stamped on the record, and the model sees it as a speaker tag.
 
 The register key (movie, book, young-frankenstein) rides on the assistant
 turn's record line. It is not a hash input, so records written before the
-stamp still verify. Real loop and connector on tmp dirs; the model reply
-is a stub (a test double).
+stamp still verify. The model sees the voice as a [register] tag on history
+turns and on ERIE hits, so one voice does not echo another's turns as its
+own; it never reaches the reply text, and never as a KID or event id.
+Real loop and connector on tmp dirs; the model reply is a stub (a test double).
 """
 from __future__ import annotations
 
@@ -100,10 +102,26 @@ def test_each_voice_stamps_its_reply_and_only_its_reply(connector):
     assert c.loop.katie.verify_chain()[0]
 
 
-def test_the_stamp_never_reaches_the_model(connector):
+def test_the_voice_tag_reaches_the_model(connector):
     c, sent = connector
     c.chat({"message": "first", "persona": "Frankenstein", "register": "movie"})
     c.chat({"message": "second", "persona": "Frankenstein", "register": "book"})
     history = sent[-1]["history"]
-    assert history and all("register" not in t for t in history)
-    assert "movie" not in json.dumps(history)
+    assert history
+    # The first turn's assistant reply carries its voice; user turns carry none.
+    spoken = [t for t in history if t["role"] == "assistant"]
+    assert spoken and all(t["register"] == "movie" for t in spoken)
+    assert all(t["register"] == "" for t in history if t["role"] == "user")
+    # The tag is a speaker tag only: no KID or event id rides the history.
+    assert "kid" not in json.dumps(history) and "event_id" not in json.dumps(history)
+
+
+def test_an_erie_hit_names_the_voice_that_spoke_it(connector):
+    c, sent = connector
+    c.chat({"message": "hello world fire", "persona": "Frankenstein", "register": "movie"})
+    c.chat({"message": "hello world fire again", "persona": "Frankenstein", "register": "book"})
+    context = sent[-1]["engine_context"]
+    # The first turn is retrieved for the second question, and the hit names Movie's voice.
+    assert "voice [movie]" in context
+    # The reply itself carries no voice tag: the chat reads normally.
+    assert c.loop.katie.verify_chain()[0]

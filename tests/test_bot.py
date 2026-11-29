@@ -393,6 +393,62 @@ def test_engine_context_is_sent_to_the_model():
     assert "TEMPE" in seen["messages"][1]["content"]
 
 
+def test_history_turns_carry_their_voice_tag():
+    import asyncio
+
+    import bot.model as m
+
+    seen = {}
+
+    class FakeResp:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def json(self):
+            return {"choices": [{"message": {"content": "hello back"}}]}
+
+        async def text(self):
+            return ""
+
+    class FakeSession:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            seen["messages"] = json["messages"]
+            return FakeResp()
+
+    m.aiohttp.ClientSession = FakeSession
+    out = asyncio.run(m.generate_reply(
+        provider="meta", model="muse-spark-1.3-contributor", api_key="<redacted>",
+        meta_url="", user_text="again", system_prompt="You are Frankenstein.",
+        history=[
+            {"role": "user", "content": "When did you awaken?"},
+            {"role": "assistant", "content": "Ughhh... Me awaken...", "register": "movie"},
+            {"role": "user", "content": "Why is the fire bad?"},
+            {"role": "assistant", "content": "Fire hurt.", "register": ""},
+        ],
+    ))
+    assert out == "hello back"
+    contents = [msg["content"] for msg in seen["messages"] if msg["role"] in ("user", "assistant")]
+    # The tagged turn names its voice; the others ride untagged.
+    assert contents[1] == "[movie] Ughhh... Me awaken..."
+    assert contents[0] == "When did you awaken?"
+    assert contents[3] == "Fire hurt."
+    assert contents[-1] == "again"
+
+
 @pytest.mark.asyncio
 async def test_meta_provider_uses_verified_endpoint():
     import bot.model as m
