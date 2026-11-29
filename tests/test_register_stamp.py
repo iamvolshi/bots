@@ -1,12 +1,12 @@
-"""Which persona voice spoke is stamped on the record, and the model sees it as a speaker tag.
+"""Which persona voice spoke is stamped on the record, and the model reads it through ERIE only.
 
 The register key (movie, book, young-frankenstein) rides on the assistant
 turn's record line. It is not a hash input, so records written before the
-stamp still verify. The model sees the voice as the message's name on
-history turns and in plain words on ERIE hits, so one voice does not echo
-another's turns as its own; it never reaches the reply text, and never as
-a KID or event id. Real loop and connector on tmp dirs; the model reply
-is a stub (a test double).
+stamp still verify. The model gets no transcript: it reads the record
+through ERIE's retrieved hits, each naming the voice that spoke in plain
+words, so one voice does not echo another's turns as its own; the tag
+never reaches the reply text, and never as a KID or event id. Real loop
+and connector on tmp dirs; the model reply is a stub (a test double).
 """
 from __future__ import annotations
 
@@ -103,18 +103,15 @@ def test_each_voice_stamps_its_reply_and_only_its_reply(connector):
     assert c.loop.katie.verify_chain()[0]
 
 
-def test_the_voice_tag_reaches_the_model(connector):
+def test_the_model_gets_no_transcript(connector):
     c, sent = connector
     c.chat({"message": "first", "persona": "Frankenstein", "register": "movie"})
-    c.chat({"message": "second", "persona": "Frankenstein", "register": "book"})
+    turn = c.chat({"message": "second", "persona": "Frankenstein", "register": "book"})
     history = sent[-1]["history"]
-    assert history
-    # The first turn's assistant reply carries its voice; user turns carry none.
-    spoken = [t for t in history if t["role"] == "assistant"]
-    assert spoken and all(t["register"] == "movie" for t in spoken)
-    assert all(t["register"] == "" for t in history if t["role"] == "user")
-    # The tag is a speaker tag only: no KID or event id rides the history.
-    assert "kid" not in json.dumps(history) and "event_id" not in json.dumps(history)
+    # No transcript rides the model call: the record is read through
+    # ERIE only, so one voice cannot echo another's turns as its own.
+    assert history == []
+    assert turn["engines"]["arche"]["reply"] == "stub reply to second"
 
 
 def test_an_erie_hit_names_the_voice_that_spoke_it(connector):

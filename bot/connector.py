@@ -461,7 +461,12 @@ class Connector:
                 503, f"{what}: {exc}", persona=mask.name, register=register, missing_config=str(exc),
             ) from None
         voice = mask.voice_for(register)
-        history = self.loop.resume_turns(CONNECTOR_CHANNEL_ID)
+        # No transcript to the model (Darren, Nov 29): the model gets
+        # only the engine block — ERIE's retrieved hits, with
+        # provenance and each voice named — never the raw turns. The
+        # transcript is how one voice echoed another's words as its
+        # own. The record still holds every turn; ERIE is how the
+        # model reads it.
         ctx = self.loop.run(
             user_text=message,
             channel_id=CONNECTOR_CHANNEL_ID,
@@ -473,7 +478,7 @@ class Connector:
             register=register,
         )
         try:
-            reply = self.reply_fn(route, message, history, voice, ctx.to_text())
+            reply = self.reply_fn(route, message, [], voice, ctx.to_text())
         except Exception as exc:  # the model call failed
             # The user turn is already recorded, as in the bot on a
             # ModelError. The detail goes to the log, not the reply:
