@@ -332,4 +332,5 @@ def test_elle_still_learns_from_humans(tmp_path):
     ]
     new = elle.derive(history=history, day=20762, tick=3)
     assert any("loves prog rock" in lesson for lesson in new)
-    assert any("'prog' comes up often" in lesson for lesson in new)
+    # A word coming up often is counting, not a topic: no lesson for it.
+    assert not any("comes up often" in lesson for lesson in new)

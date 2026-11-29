@@ -184,11 +184,12 @@ def test_one_judgment_per_candidate_per_call_and_at_most_three_calls(tmp_path):
     likes = [{"role": "user", "content": f"I love topic{i}", "author_name": SPEAKER} for i in range(5)]
     assert len(many.derive(history=likes, day=1, tick=1)) == 3
     assert len(stub2.calls) == 3  # the cap; the other two wait for the next turn
-    # Next turn: topic3, topic4 and the repetition candidate ('love' in 5 turns).
-    assert len(many.derive(history=likes, day=1, tick=2)) == 3
-    assert len(stub2.calls) == 6
+    # Next turn: topic3 and topic4. No repetition candidate: a word
+    # coming up often is counting, not a topic.
+    assert len(many.derive(history=likes, day=1, tick=2)) == 2
+    assert len(stub2.calls) == 5
     assert many.derive(history=likes, day=1, tick=3) == []
-    assert len(stub2.calls) == 6  # everything judged: no call
+    assert len(stub2.calls) == 5  # everything judged: no call
 
 
 def test_a_failure_stops_this_turns_judgments(tmp_path):

@@ -62,21 +62,11 @@ import json
 import logging
 import re
 import time
-from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from ..known_persons import BOT_NAMES, KNOWN_MEMBERS, KNOWN_PERSONS
-
-# Words too common to count as a recurring topic.
-_STOPWORDS = frozenset({
-    "that", "this", "with", "about", "there", "here", "when", "what",
-    "have", "been", "were", "your", "you", "just", "like", "really",
-    "going", "think", "know", "want", "said", "says", "tell", "much",
-    "more", "some", "then", "than", "them", "they", "from", "into",
-    "over", "under", "after", "before", "again", "still", "also",
-})
+from ..known_persons import BOT_NAMES, KNOWN_PERSONS
 
 _PREFERENCE = re.compile(
     r"\bi\s+(like|love|prefer|hate|enjoy|adore|dislike)\b\s+(.{1,80})",
@@ -85,18 +75,6 @@ _PREFERENCE = re.compile(
 _CORRECTION = re.compile(
     r"^\s*(no[,! ]|actually[, ]|i meant\b|not that\b|wrong\b)",
     re.IGNORECASE,
-)
-_WORD = re.compile(r"[a-z0-9]+")
-
-
-# Words that are never a recurring topic: a Discord id tokenized
-# as a word, and a known person's name or handle — names recur in
-# nearly every attributed turn, so they would always "come up
-# often" without ever being a topic.
-_NOISE_WORDS = frozenset(
-    {str(person_id) for person_id in KNOWN_PERSONS}
-    | {name.lower() for name, _who in KNOWN_PERSONS.values()}
-    | set(KNOWN_MEMBERS)
 )
 
 
@@ -112,14 +90,6 @@ def _is_bot_turn(turn: dict) -> bool:
         return KNOWN_PERSONS[author_id][0].lower() in BOT_NAMES
     name = str(turn.get("author_name", "") or "").strip().lower()
     return name in BOT_NAMES
-
-
-def _is_noise_word(word: str) -> bool:
-    """True for a token that can never be a topic: all digits
-    (a Discord id, or any number), or a known person's name/id."""
-    if word.isdigit():
-        return True
-    return word in _NOISE_WORDS
 
 
 @dataclass(frozen=True)
@@ -250,20 +220,11 @@ class ElleEngine:
         derived again.
         """
         # Lessons are about PEOPLE, not about the bots talking to
-        # each other. Live 2026-11-05, 18:42 ET: ELLE derived
-        # "'1568040268630855745' comes up often" and "'archetron'
-        # comes up often" on all three bots. Two causes, both
-        # fixed here. (1) Bot-authored messages are recorded as
+        # each other. Bot-authored messages are recorded as
         # role="user" turns (_note_seen in bot/bot.py — a seen
         # message is a turn, whoever spoke it), so the bots'
-        # own words counted as user turns. Only human-authored
-        # turns count now. (2) The repetition counter tokenized
-        # raw "<@id>" markup left in turns for ids the registry
-        # did not know (Caveman's, before he was registered), so
-        # a 19-digit Discord id tokenized as a "word" — and
-        # speaker names recur in nearly every attributed turn.
-        # All-digit tokens and known person names/ids are never
-        # topics.
+        # own words would count as user turns. Only human-authored
+        # turns count now.
         user_turns = [
             t for t in history
             if str(t.get("role", "")) == "user"
@@ -285,20 +246,10 @@ class ElleEngine:
                     (f"{author} corrected the record: {content[:120]}",
                      "correction")
                 )
-        counts: Counter[str] = Counter()
-        for turn in user_turns:
-            words = {
-                w for w in _WORD.findall(str(turn["content"]).lower())
-                if len(w) > 3 and w not in _STOPWORDS
-                and not _is_noise_word(w)
-            }
-            counts.update(words)
-        for word, count in counts.items():
-            if count >= 3:
-                candidates.append(
-                    (f"'{word}' comes up often — a recurring topic",
-                     "repetition")
-                )
+        # No repetition rule (Darren, Nov 29): a word coming up often
+        # is counting, not a topic, and it opened a question folder
+        # for every repeated word. Candidates come only from what the
+        # user said: a preference, or a correction of the record.
         new: list[str] = []
         tried: set[str] = set()  # one judgment per candidate per call
         judged = 0

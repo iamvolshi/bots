@@ -215,7 +215,7 @@ def test_erie_retrieves_from_durable_pool_with_provenance():
     assert erie.retrieve(pool=[], query="anything").found is False
 
 
-def test_elle_derives_preference_repetition_and_dedupes(tmp_path):
+def test_elle_derives_preference_not_word_count_and_dedupes(tmp_path):
     from bot.engines.elle import ElleEngine
 
     elle = ElleEngine(log_path=tmp_path / "lessons.jsonl")
@@ -227,7 +227,8 @@ def test_elle_derives_preference_repetition_and_dedupes(tmp_path):
     ]
     new = elle.derive(history=history, day=20000, tick=4)
     assert any("loves prog rock" in lesson for lesson in new)
-    assert any("'prog' comes up often" in lesson for lesson in new)
+    # A word coming up often is counting, not a topic: no lesson for it.
+    assert not any("comes up often" in lesson for lesson in new)
     assert elle.lessons() == new
     # Deriving again over the same history derives nothing twice.
     assert elle.derive(history=history, day=20000, tick=5) == []
