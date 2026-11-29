@@ -12,8 +12,8 @@ filing. It runs in three phases so the slow part never holds the record:
 
 Requests that pile up while a filing runs fold into the next one: each
 filing reads every turn, so one run covers them all. A failed filing is
-logged and dropped; the turn stands, and a failed judge tier leaves its
-candidates "not judged", as before.
+logged and dropped; the turn stands, and a failed judge leaves its
+candidates waiting (no folder), the reason in `waiting`.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ import logging
 import threading
 
 from .engines import curator
-from .engines.curator_cases import cases_in, snapshot
+from .engines.curator_cases import snapshot, weigh
 
 
 class CuratorWorker:
@@ -35,6 +35,7 @@ class CuratorWorker:
         self._thread: threading.Thread | None = None
         self.last_error: str | None = None
         self.runs = 0
+        self.waiting: dict[str, str] = {}  # inferred word -> why it has no folder yet
         # Called after every filing that landed (the record mirror's cue).
         self.on_filed = None
 
@@ -46,7 +47,7 @@ class CuratorWorker:
         with self._filing:
             with self.lock:
                 snap = snapshot(self.loop.katie)
-            cases = cases_in(snap, self.judge)  # the judge's calls: no lock held
+            cases, self.waiting = weigh(snap, self.judge)  # the judge's calls: no lock held
             with self.lock:
                 return curator.file_cases(self.loop.katie, self.loop.tempe, cases)
 

@@ -20,7 +20,7 @@ import pytest
 from bot import connector as conn
 from bot.config import Route
 from bot.engines import EngineLoop, curator
-from bot.engines.curator_cases import EXPLICIT, FACT, GREY, case_file, find_cases, name_subject
+from bot.engines.curator_cases import EXPLICIT, FACT, GREY, case_file, find_cases, name_subject, shade_band, weigh, snapshot
 from bot.engines.curator_judge import ChatJudge, judge_from_env
 from bot.engines.katie import FOLDER_PREFIX, KatieKernel
 from bot.persona import load_cartridge
@@ -72,10 +72,15 @@ def test_a_question_about_the_dog_files_a_dog_folder(tmp_path):
     entry = next(l for l in lines if "asked about" in l)
     assert entry.endswith(f": curious, asked about Frankenstein's dog (turn KID {kid}, {t.event_id})")
     assert f"- {entry[2:12]}: question asked (turn KID {kid})" in lines
-    # Following entries: an opinion joins the same folder and darkens it.
+    # An opinion stays inside the shade band: not material, no new entry.
     say(loop, "I like dogs")
     again = curator.file_record(loop.katie, loop.tempe)
-    assert [(f.subject, f.action, f.shade) for f in again] == [("dog", "refiled", 2)]
+    assert [(f.subject, f.action, f.shade) for f in again] == [("dog", "skipped", 2)]
+    assert "opinion on dogs" not in newest(loop.katie, "dog").content
+    # A new question is material: a new entry that supersedes, with the opinion in it.
+    say(loop, "What about the dog?")
+    last = curator.file_record(loop.katie, loop.tempe)
+    assert [(f.subject, f.action, f.shade) for f in last] == [("dog", "refiled", 3)]
     assert "opinion on dogs" in newest(loop.katie, "dog").content
 
 
@@ -111,18 +116,49 @@ def test_a_corpus_topic_becomes_a_subject_when_the_user_brings_it_up(tmp_path):
 # -- standing: EXPLICIT and GREY ------------------------------------------------
 
 
+class YesJudge:
+    """A judge double that says yes to every candidate (named as a double)."""
+
+    name = "yes-double"
+
+    def __init__(self):
+        self.calls = 0
+
+    def judge(self, state, candidates):
+        self.calls += 1
+        return list(candidates)
+
+
+class NoJudge(YesJudge):
+    name = "no-double"
+
+    def judge(self, state, candidates):
+        self.calls += 1
+        return []
+
+
+class DownJudge(YesJudge):
+    name = "down-double"
+
+    def judge(self, state, candidates):
+        self.calls += 1
+        raise RuntimeError("stub: down")
+
+
 def test_user_declared_is_explicit_and_machine_inferred_is_grey(tmp_path):
     loop = empty_loop(tmp_path)
     say(loop, "Let's talk about the garden")
     say(loop, "The greenhouse needs water")
     say(loop, "Planted roses near the greenhouse today")
-    cases = {c.subject: c for c in find_cases(loop.katie)}
+    cases = {c.subject: c for c in find_cases(loop.katie, YesJudge())}
     assert cases["garden"].status == EXPLICIT
-    assert cases["greenhouse"].status == GREY
-    assert "- Inferred: not judged (no judge configured)" in case_file(cases["greenhouse"])
+    assert cases["greenhouse"].status == GREY  # inferred, and the judge said yes
+    assert "- Inferred: judged by yes-double" in case_file(cases["greenhouse"])
+    # Without a judge the word waits: only the named garden files.
+    assert [c.subject for c in find_cases(loop.katie)] == ["garden"]
     # A GREY case the user later names turns EXPLICIT.
     say(loop, "Tell me about my greenhouse")
-    assert {c.subject: c for c in find_cases(loop.katie)}["greenhouse"].status == EXPLICIT
+    assert {c.subject: c for c in find_cases(loop.katie)}["greenhouse"].status == EXPLICIT  # no judge needed
 
 
 def test_shade_darkens_by_one_per_independent_support_and_is_black_by_the_eighth(tmp_path):
@@ -131,18 +167,20 @@ def test_shade_darkens_by_one_per_independent_support_and_is_black_by_the_eighth
     for n in range(10):
         say(loop, f"The greenhouse again, day {n}")
         say(loop, f"The greenhouse again, day {n}")  # the same words again: not independent
-        got = {c.subject: c for c in find_cases(loop.katie)}.get("greenhouse")
+        got = {c.subject: c for c in find_cases(loop.katie, YesJudge())}.get("greenhouse")
         shades.append(got.shade if got else 0)
     # One mention is no flow yet; the opening instance is 1, then one per support.
     assert shades == [0, 2, 3, 4, 5, 6, 7, 8, 9, 9]
-    case = {c.subject: c for c in find_cases(loop.katie)}["greenhouse"]
+    case = {c.subject: c for c in find_cases(loop.katie, YesJudge())}["greenhouse"]
     assert case.supports == 9 and case.shade == 9
-    # The 8-9 band: an inferred case is fact, by counting alone.
+    # The 8-9 band: a judged inferred case is fact.
     assert case.status == FACT
+    # A count is not a folder: nine supports with no judge is still no case.
+    assert find_cases(loop.katie) == []
     seven = empty_loop(tmp_path / "seven")
     for n in range(7):
         say(seven, f"The greenhouse, note {n}")
-    assert {c.subject: c for c in find_cases(seven.katie)}["greenhouse"].status == GREY
+    assert {c.subject: c for c in find_cases(seven.katie, YesJudge())}["greenhouse"].status == GREY
 
 
 def test_one_turn_can_feed_several_cases(tmp_path):
@@ -285,11 +323,11 @@ def test_a_fenced_reply_parses_but_prose_is_a_failed_tier(tmp_path):
     grey_talk(loop)
     fenced = "```json\n" + json.dumps(T1) + "\n```"
     stub = ChatStub([fenced, "Greenhouse is clearly the best one.", None])
-    cases = find_cases(loop.katie, judge_with(stub))
-    # Tier 2 failed: tier 1's standing (greenhouse, weather) stays, not judged.
-    assert {c.subject for c in cases} == {"greenhouse", "weather"}
-    assert all(c.judged == "not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 2: JudgeError: the message is not one JSON object)"
-               for c in cases)
+    cases, waiting = weigh(snapshot(loop.katie), judge_with(stub))
+    # Tier 2 failed: nothing files; every inferred word waits, with the reason.
+    assert cases == [] and set(waiting) == {"greenhouse", "weather", "sadly"}
+    assert all(r == "not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 2: JudgeError: the message is not one JSON object)"
+               for r in waiting.values())
 
 
 @pytest.mark.parametrize("bad", [
@@ -302,41 +340,45 @@ def test_a_fenced_reply_parses_but_prose_is_a_failed_tier(tmp_path):
 def test_a_reply_out_of_shape_is_a_failed_tier_never_a_guess(tmp_path, bad):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    cases = find_cases(loop.katie, judge_with(ChatStub([bad])))
-    # Tier 1 failed: nothing stood before it, so every inferred case stays, not judged.
-    assert {c.subject for c in cases} == {"greenhouse", "weather", "sadly"}
-    assert all(c.status == GREY and c.judged.startswith("not judged") for c in cases)
+    cases, waiting = weigh(snapshot(loop.katie), judge_with(ChatStub([bad])))
+    # Tier 1 failed: nothing files; every inferred word waits.
+    assert cases == [] and set(waiting) == {"greenhouse", "weather", "sadly"}
+    assert all(r.startswith("not judged") for r in waiting.values())
 
 
-def test_a_failed_tier_3_keeps_tier_2s_standing(tmp_path):
+def test_a_failed_tier_3_files_nothing(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
     stub = ChatStub([T1, {"probabilities": {"greenhouse": 0.7, "weather": 0.2, "none": 0.1}},
                      {"yes": {"weather": 0.9}}])
-    cases = find_cases(loop.katie, judge_with(stub))
-    assert [c.subject for c in cases] == ["greenhouse"]
-    assert cases[0].judged == ("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 3: "
-                               "JudgeError: 'yes' must hold exactly ['greenhouse'])")
+    cases, waiting = weigh(snapshot(loop.katie), judge_with(stub))
+    assert cases == [] and "greenhouse" in waiting
+    assert waiting["greenhouse"] == ("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 3: "
+                                     "JudgeError: 'yes' must hold exactly ['greenhouse'])")
 
 
 def test_a_failed_judge_never_drops_a_case(tmp_path):
+    """Renamed in spirit (OCME-015-hack): a failed judge files nothing, and the
+    words wait with the reason; a named subject is never dropped."""
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    cases = find_cases(loop.katie, judge_with(ChatStub(fail=True)))
-    assert {c.subject for c in cases} == {"greenhouse", "weather", "sadly"}
-    assert all(c.status == GREY and c.judged == "not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 1: OSError: stub: down)"
-               for c in cases)
+    say(loop, "Tell me about the castle")
+    cases, waiting = weigh(snapshot(loop.katie), judge_with(ChatStub(fail=True)))
+    assert [c.subject for c in cases] == ["castle"]  # the named subject stands
+    assert set(waiting) == {"greenhouse", "weather", "sadly"}
+    assert all(r == "not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 1: OSError: stub: down)"
+               for r in waiting.values())
+    curator.file_record(loop.katie, loop.tempe, judge=judge_with(ChatStub(fail=True)))
+    assert list(curator.latest_folders(loop.katie)) == ["castle"]
 
 
-def test_a_failed_tier_names_its_tier_and_cause_in_the_case_file(tmp_path):
+def test_a_failed_tier_names_its_tier_and_cause_in_the_waiting_reason(tmp_path):
     loop = empty_loop(tmp_path)
     grey_talk(loop)
-    curator.file_record(loop.katie, loop.tempe, judge=judge_with(ChatStub([T1, "Greenhouse, obviously."])))
-    line = next(l for l in curator.latest_folders(loop.katie)["greenhouse"].content.splitlines()
-                if l.startswith("- Inferred:"))
-    assert line == ("- Inferred: not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 2: "
-                    "JudgeError: the message is not one JSON object)")
-    assert line != "- Inferred: not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed)"  # a bare TierFailed is a fail
+    _, waiting = weigh(snapshot(loop.katie), judge_with(ChatStub([T1, "Greenhouse, obviously."])))
+    assert curator.file_record(loop.katie, loop.tempe, judge=judge_with(ChatStub([T1, "x"]))) == []
+    assert waiting["greenhouse"] == ("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 2: "
+                                     "JudgeError: the message is not one JSON object)")
 
 
 def test_a_long_cause_stays_on_one_short_line(tmp_path):
@@ -345,9 +387,9 @@ def test_a_long_cause_stays_on_one_short_line(tmp_path):
 
     def boom(url, headers, body):
         raise OSError("line one\nline two " + "x" * 500)
-    [case] = [c for c in find_cases(loop.katie, judge_with(boom)) if c.subject == "greenhouse"]
-    assert "\n" not in case.judged and len(case.judged) < 320
-    assert case.judged.startswith("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 1: OSError: line one line two x")
+    reason = weigh(snapshot(loop.katie), judge_with(boom))[1]["greenhouse"]
+    assert "\n" not in reason and len(reason) < 320
+    assert reason.startswith("not judged (nvidia/nemotron-3.5-bolt-e4b failed: TierFailed: tier 1: OSError: line one line two x")
 
 
 def test_a_named_subject_never_waits_on_the_judge(tmp_path):
@@ -355,7 +397,8 @@ def test_a_named_subject_never_waits_on_the_judge(tmp_path):
     say(loop, "Tell me about Frankenstein's dog?")
     stub = ChatStub()
     assert [c.subject for c in find_cases(loop.katie, judge_with(stub))] == ["dog"]
-    assert stub.calls == []
+    assert stub.calls == []  # no inferred word, so the judge is never asked
+    assert [(c.subject, c.status) for c in find_cases(loop.katie)] == [("dog", EXPLICIT)]  # and none is needed
 
 
 def test_judge_from_env():
@@ -371,6 +414,110 @@ def test_judge_from_env():
     other = judge_from_env({"NIM_API_KEY": "k", "NIM_BASE_URL": "https://nim.example/v1/"})
     assert other.url == "https://nim.example/v1/chat/completions"
     assert judge_from_env({"NIM_BASE_URL": NIM}) is None  # a URL without a key is off
+
+
+# -- OCME-015-hack: filing needs the judge; a folder re-files on material change only ----------
+
+
+def repeated_words(loop):
+    say(loop, "The creature was fire and Victor")
+    say(loop, "Victor saw the creature near the fire")
+    say(loop, "Fire, creature, Victor again")
+
+
+def test_a_word_in_two_turns_with_no_judge_makes_no_folder(tmp_path):
+    loop = empty_loop(tmp_path)
+    repeated_words(loop)
+    cases, waiting = weigh(snapshot(loop.katie), None)
+    assert cases == [] and set(waiting) == {"creature", "fire", "victor"}
+    assert waiting["fire"] == "not judged (no judge configured)"
+    assert curator.file_record(loop.katie, loop.tempe) == [] and folders(loop.katie) == []
+
+
+def test_a_judge_that_says_no_makes_no_folder(tmp_path):
+    loop = empty_loop(tmp_path)
+    repeated_words(loop)
+    judge = NoJudge()
+    assert curator.file_record(loop.katie, loop.tempe, judge) == []
+    assert judge.calls == 1 and folders(loop.katie) == []
+    assert weigh(snapshot(loop.katie), judge)[1]["fire"] == "judged by no-double: not a subject"
+
+
+def test_a_judge_that_says_yes_makes_a_grey_folder(tmp_path):
+    loop = empty_loop(tmp_path)
+    repeated_words(loop)
+    report = curator.file_record(loop.katie, loop.tempe, YesJudge())
+    assert {(f.subject, f.status, f.action) for f in report} == {
+        ("creature", GREY, "filed"), ("fire", GREY, "filed"), ("victor", GREY, "filed")}
+    assert "- Inferred: judged by yes-double" in newest(loop.katie, "fire").content
+
+
+def test_a_named_subject_files_explicit_without_a_judge(tmp_path):
+    loop = empty_loop(tmp_path)
+    say(loop, "I love dogs")
+    judge = DownJudge()
+    [f] = curator.file_record(loop.katie, loop.tempe, judge)
+    assert (f.subject, f.status, f.action) == ("dog", EXPLICIT, "filed")
+    assert judge.calls == 0
+
+
+def test_a_failed_judge_files_nothing_and_records_the_reason(tmp_path):
+    loop = empty_loop(tmp_path)
+    repeated_words(loop)
+    assert curator.file_record(loop.katie, loop.tempe, DownJudge()) == []
+    assert folders(loop.katie) == []
+    waiting = weigh(snapshot(loop.katie), DownJudge())[1]
+    assert waiting["victor"] == "not judged (down-double failed: RuntimeError: stub: down)"
+
+
+def test_a_mention_only_turn_does_not_refile(tmp_path):
+    loop = empty_loop(tmp_path)
+    say(loop, "Tell me about the castle")
+    curator.file_record(loop.katie, loop.tempe)
+    n = len(folders(loop.katie))
+    say(loop, "The castle was grey")  # a mention: same status, same band, no question
+    assert [(f.action) for f in curator.file_record(loop.katie, loop.tempe)] == ["skipped"]
+    say(loop, "I like the castle")  # an opinion: still not material
+    assert [(f.action) for f in curator.file_record(loop.katie, loop.tempe)] == ["skipped"]
+    assert len(folders(loop.katie)) == n
+
+
+def test_a_question_turn_refiles_and_supersedes(tmp_path):
+    loop = empty_loop(tmp_path)
+    say(loop, "Tell me about the castle")
+    curator.file_record(loop.katie, loop.tempe)
+    old = newest(loop.katie, "castle")
+    say(loop, "Who built the castle?")
+    [f] = curator.file_record(loop.katie, loop.tempe)
+    assert f.action == "refiled"
+    assert newest(loop.katie, "castle").supersedes == old.event_id
+    assert len([e for e in folders(loop.katie)]) == 2  # append-only: the old one stays
+
+
+def test_a_shade_band_change_refiles(tmp_path):
+    assert [shade_band(n) for n in range(1, 10)] == [0, 0, 0, 1, 1, 1, 1, 2, 2]  # 1-3, 4-7, 8-9
+    loop = empty_loop(tmp_path)
+    say(loop, "Tell me about the castle")  # the one question
+    curator.file_record(loop.katie, loop.tempe)
+    actions = []
+    for n in range(8):  # mentions only: shade 2..9
+        say(loop, f"the castle, note {n}")
+        [f] = curator.file_record(loop.katie, loop.tempe)
+        actions.append((f.shade, f.action))
+    assert actions == [(2, "skipped"), (3, "skipped"), (4, "refiled"), (5, "skipped"), (6, "skipped"),
+                       (7, "skipped"), (8, "refiled"), (9, "skipped")]
+    assert len(folders(loop.katie)) == 3
+
+
+def test_a_status_change_refiles(tmp_path):
+    loop = empty_loop(tmp_path)
+    say(loop, "The greenhouse is warm")
+    say(loop, "The greenhouse roof leaks")
+    curator.file_record(loop.katie, loop.tempe, YesJudge())
+    assert newest(loop.katie, "greenhouse").content.startswith("# greenhouse\n- Status: GREY")
+    say(loop, "I love my greenhouse")  # now EXPLICIT, and not a question
+    [f] = curator.file_record(loop.katie, loop.tempe, YesJudge())
+    assert (f.action, f.status) == ("refiled", EXPLICIT)
 
 
 # -- the connector ------------------------------------------------------------------
@@ -488,12 +635,12 @@ def test_a_failed_filing_never_breaks_or_delays_the_reply(tmp_path):
     assert c.curator.last_error == "OSError: stub: disk full"
     turns = [e for e in c.entries() if e["subject"] == "turn"]
     assert len(turns) == 4  # every turn stands
-    # The next filing works, and a judge failure keeps the cases, not judged.
+    # The next filing works; a judge failure files no word, and names why.
     chat(c, "and the greenhouse, the greenhouse")
     chat(c, "greenhouse once more")
     assert c.curator.wait_idle() and c.curator.last_error is None
-    greenhouse = curator.latest_folders(c.loop.katie)["greenhouse"]
-    assert "- Inferred: not judged (broken stub failed: RuntimeError: stub: down)" in greenhouse.content
+    assert "greenhouse" not in curator.latest_folders(c.loop.katie)
+    assert c.curator.waiting["greenhouse"] == "not judged (broken stub failed: RuntimeError: stub: down)"
     assert "dog" in curator.latest_folders(c.loop.katie)
 
 

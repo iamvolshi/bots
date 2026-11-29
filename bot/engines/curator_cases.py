@@ -17,8 +17,12 @@ subject only when the user brings it up.
   independent supporting instance (a distinct turn, not the same words
   said again) darkens it by one. By the eighth support it is 9, black.
   A GREY case in the 8-9 band is fact.
-- Where counting cannot settle it (is an inferred word a case at all?),
-  the findings go to the judge (curator_judge, the NIM_MODEL chat model), in tiers.
+- Counting never makes a folder from an inferred word (OCME-015-hack): a
+  word the user keeps coming back to files only when the judge
+  (curator_judge, the NIM_MODEL chat model, in tiers) says it is a subject.
+  No judge, a judge that says no, or a judge that failed: the word waits,
+  counted but with no folder and no GREY standing; weigh() returns it in
+  `waiting` with the reason. A named subject never waits on the judge.
 """
 from __future__ import annotations
 
@@ -33,6 +37,8 @@ from .katie import SUBJECT_TURN, KatieKernel, KatieRecord
 TURN_BUDGET = 100
 SHADE_CEILING = 9
 FACT_BAND = 8
+# Shade bands for "material change" (curator.is_material): 1-3, 4-7, 8-9.
+BAND_EDGES = (4, FACT_BAND)
 EXPLICIT, GREY, FACT = "EXPLICIT", "GREY", "fact"
 
 # Words that end a named subject.
@@ -188,6 +194,10 @@ def snapshot(katie: KatieKernel, budget: int = TURN_BUDGET) -> Snapshot:
     return Snapshot(turns, {t.event_id: katie.kid_number(t.kid) for t in turns})
 
 
+def shade_band(shade: int) -> int:
+    return sum(shade >= e for e in BAND_EDGES)
+
+
 def find_cases(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
     """The user's cases, by the case crawler method. Deterministic but for the judge."""
     return cases_in(snapshot(katie), judge)
@@ -195,6 +205,11 @@ def find_cases(katie: KatieKernel, judge: Judge | None = None) -> list[Case]:
 
 def cases_in(snap: Snapshot, judge: Judge | None = None) -> list[Case]:
     """find_cases over a snapshot: reads no record, so it may run unlocked."""
+    return weigh(snap, judge)[0]
+
+
+def weigh(snap: Snapshot, judge: Judge | None = None) -> tuple[list[Case], dict[str, str]]:
+    """(cases that file, waiting word -> why it waits). Reads no record."""
     turns = list(snap.turns)
     cases: dict[str, Case] = {}
     seen: dict[str, set[str]] = {}  # subject -> the words already counted (independence)
@@ -224,15 +239,14 @@ def cases_in(snap: Snapshot, judge: Judge | None = None) -> list[Case]:
         for t in counts[w]:
             add(w, t, _kind(t.content), w, False)
     inferred = [w for w in flows if w not in cases]
-    kept, how = inferred, "not judged (no judge configured)"
+    kept: list[str] = []
+    how = "not judged (no judge configured)"
     if inferred and judge is not None:
         state = "\n".join(f"- {t.content}" for t in reversed(turns))
         try:
             kept, how = judge.judge(state, inferred), f"judged by {judge.name}"
-        except Exception as exc:  # a failed judge never drops a case: GREY stands
-            # A failed tier keeps the previous tier's standing (TierFailed).
-            standing = getattr(exc, "standing", None)
-            kept = inferred if standing is None else [w for w in inferred if w in standing]
+        except Exception as exc:  # a failed judge files nothing; the word waits
+            # A failed judge files nothing: the words wait (OCME-015-hack).
             # The reason rides along (OCME-001-hack): the tier and the cause.
             why = " ".join(str(exc).split())[:240]
             how = f"not judged ({judge.name} failed: {type(exc).__name__}" + (f": {why})" if why else ")")
@@ -240,9 +254,12 @@ def cases_in(snap: Snapshot, judge: Judge | None = None) -> list[Case]:
         for t in reversed(counts[w]):  # oldest first, so the opening instance is the first said
             add(w, t, _kind(t.content), w, False)
         cases[w].judged = how
+    # Not kept: counted, no folder. "judged by X" with no yes means the judge said no.
+    waiting = {w: (how if not how.startswith("judged by") else f"{how}: not a subject")
+               for w in inferred if w not in kept}
     for c in cases.values():
         c.instances.sort(key=lambda i: (i.date, i.kid if i.kid is not None else -1))
-    return sorted(cases.values(), key=lambda c: c.subject)
+    return sorted(cases.values(), key=lambda c: c.subject), waiting
 
 
 _POINTER = re.compile(r"\(turn KID [^,()]*, ([^()\s]+)\)$")
