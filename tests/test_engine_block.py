@@ -114,9 +114,10 @@ def test_an_erie_hit_names_the_voice_that_spoke_it(tmp_path):
         "e2": engine_block.HitMeta(kid_number=2, subject="turn", authority=5),
     }
     text = engine_block.erie_text(erie, "awaken", meta)
-    assert "voice [movie]" in text
-    # Only the spoken turn carries a voice tag.
-    assert text.count("voice [") == 1
+    assert "voice movie" in text
+    # Only the spoken turn carries a voice tag, and never in brackets.
+    assert text.count("voice ") == 1
+    assert "voice [" not in text
 
 
 def test_a_passage_is_whole_sentences_and_verbatim(tmp_path):

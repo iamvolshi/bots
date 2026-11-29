@@ -442,8 +442,10 @@ def test_history_turns_carry_their_voice_tag():
     ))
     assert out == "hello back"
     contents = [msg["content"] for msg in seen["messages"] if msg["role"] in ("user", "assistant")]
-    # The tagged turn names its voice; the others ride untagged.
-    assert contents[1] == "[movie] Ughhh... Me awaken..."
+    # The tagged turn names its voice on the message, not in its words.
+    assert contents[1] == "Ughhh... Me awaken..."
+    assert seen["messages"][2].get("name") == "Frankenstein-movie"
+    assert "name" not in seen["messages"][1] and "name" not in seen["messages"][4]
     assert contents[0] == "When did you awaken?"
     assert contents[3] == "Fire hurt."
     assert contents[-1] == "again"

@@ -358,9 +358,10 @@ class EngineLoop:
             author_name=author_name,
             trigger="reply",
             # Which persona voice spoke, stamped on the record. The
-            # history the model sees names the voice ([movie], [book],
-            # [young-frankenstein]) so one voice does not echo another's
-            # turns as its own; it never carries a KID or event id.
+            # history the model sees names the voice on the message
+            # (name Frankenstein-<register>) and on ERIE hits, so one
+            # voice does not echo another's turns as its own; the tag
+            # never enters the reply text, and never as a KID or event id.
             register=register,
         )
         revoked = self.katie.revoked()

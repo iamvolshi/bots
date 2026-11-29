@@ -2,10 +2,11 @@
 
 The register key (movie, book, young-frankenstein) rides on the assistant
 turn's record line. It is not a hash input, so records written before the
-stamp still verify. The model sees the voice as a [register] tag on history
-turns and on ERIE hits, so one voice does not echo another's turns as its
-own; it never reaches the reply text, and never as a KID or event id.
-Real loop and connector on tmp dirs; the model reply is a stub (a test double).
+stamp still verify. The model sees the voice as the message's name on
+history turns and in plain words on ERIE hits, so one voice does not echo
+another's turns as its own; it never reaches the reply text, and never as
+a KID or event id. Real loop and connector on tmp dirs; the model reply
+is a stub (a test double).
 """
 from __future__ import annotations
 
@@ -122,6 +123,6 @@ def test_an_erie_hit_names_the_voice_that_spoke_it(connector):
     c.chat({"message": "hello world fire again", "persona": "Frankenstein", "register": "book"})
     context = sent[-1]["engine_context"]
     # The first turn is retrieved for the second question, and the hit names Movie's voice.
-    assert "voice [movie]" in context
+    assert "voice movie" in context
     # The reply itself carries no voice tag: the chat reads normally.
     assert c.loop.katie.verify_chain()[0]

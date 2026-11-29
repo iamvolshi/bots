@@ -133,22 +133,19 @@ async def generate_reply(
         messages.append({"role": "system", "content": engine_context})
     # History turns carry day/tick provenance keys in addition to
     # role/content; strip those before sending to the model. A turn's
-    # voice rides as a [register] tag on its content, so the model can
-    # tell one voice's turns from another's instead of echoing them as
-    # its own. Turns with no voice (user turns, unregistered replies)
-    # carry no tag.
-    clean_history = [
-        {
-            "role": turn["role"],
-            "content": (
-                f"[{turn['register']}] {turn['content']}"
-                if turn.get("register")
-                else turn["content"]
-            ),
-        }
-        for turn in (history or [])
-        if "role" in turn and "content" in turn
-    ]
+    # voice rides as the message's `name`, not in its content: a
+    # [register] prefix in the content gets echoed back as part of the
+    # reply (the model copies the tag with the words), while `name`
+    # says who spoke without becoming words to repeat. Turns with no
+    # voice (user turns, unregistered replies) carry no name.
+    clean_history = []
+    for turn in (history or []):
+        if "role" not in turn or "content" not in turn:
+            continue
+        msg: dict[str, str] = {"role": turn["role"], "content": turn["content"]}
+        if turn.get("register"):
+            msg["name"] = f"Frankenstein-{turn['register']}"
+        clean_history.append(msg)
     messages.extend(clean_history)
     messages.append({"role": "user", "content": user_text})
 
