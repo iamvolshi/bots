@@ -1,6 +1,6 @@
 # OCME-015-hack: Curator filing needs the judge; folders re-file on material change only
 
-Repo `iamvolshi/bots`, branch `feat/curator-real-subjects`, cut from main d2583ac. Not merged.
+Repo `iamvolshi/bots`, branch `feat/curator-real-subjects`, cut from main d2583ac. Merged into main (HEAD `848e1d4` is the OCME-015 work itself).
 
 ## Filing rule
 - A named subject ("about X", "I like X") files EXPLICIT. It never waits on the judge.

@@ -53,6 +53,10 @@ bot/
   masks.py         the connector's one shared entity: Frankenstein mask,
                    three registers (Book, Movie, Young Frankenstein)
   ratelimit.py     per-user rate limit: 1 reply per user per 5 seconds
+  curator_worker.py  the Curator on his own time: background filing thread,
+                   three phases, never holds the record in a reply's path
+  record_store.py    the record's durable copy in Postgres (RECORD_STORE_URL);
+                   a restart brings the live record back, not the seed
   engines/
     __init__.py    the loop: TEMPE -> KATIE -> ERIE -> ELLE
     tempe.py       TEMPE port, tick persisted across restarts
@@ -67,6 +71,10 @@ bot/
                    worked in sectioned reasoning
     curator.py     Curator: files the record into subject folders, one
                    folder per subject, each born with its own KID
+    curator_cases.py  Curator's subject-finding on the transcript case
+                   crawler: the user's turns, newest first, within a budget
+    curator_judge.py  Curator's judge: a chat model on NVIDIA's endpoint,
+                   in tiers; settles what counting could not
     engine_block.py   the engine block: what the model is told about the
                    machine, as laws (sent every turn)
 cartridges/
@@ -158,7 +166,7 @@ cartridge loading (flat + CHIMERA), ELLE derivation + judgment +
 question folders, ERIE over the durable pool, Curator folders,
 the Frankenstein seed, connector/hosting.
 
-Measured 2026-11-23 at `7937c7a`: **368 passed**.
+Measured 2026-11-30 at `848e1d4`: **415 passed, 2 skipped**.
 
 ## Sources
 

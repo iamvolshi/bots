@@ -80,8 +80,12 @@ health check is not held up by a running model call.
 | healthCheckPath | `/health` |
 | `CARTRIDGE` | removed in the shared-entity round: the connector loads all three masks |
 | `CONNECTOR_HOST` | `0.0.0.0` |
-| `CONNECTOR_ALLOW_ORIGINS` | `https://hackenstein.netlify.app` |
+| `CONNECTOR_ALLOW_ORIGINS` | `https://hackenstein.netlify.app,https://iamvolshi.github.io,https://hackenstein-demo.netlify.app` |
 | `META_MODEL_API_KEY`, `INCEPTION_API_KEY`, `SUBQ_API_KEY` | `sync: false`, no value |
+| `OPENROUTER_API_KEY`, `NVIDIA_API_KEY` | `sync: false`, no value |
+| `RECORD_STORE_URL` | `sync: false`, no value |
+| `ELLE_PROVIDER` | `subq` |
+| `ELLE_MODEL` | `subq-savant-1.4` |
 
 Not in the file: `BOOK_PROVIDER` / `BOOK_MODEL` (Book has no default; Darren
 sets them when he picks) and `SUBQ_MODEL` (the id comes from the SubQ
