@@ -1,39 +1,33 @@
-# OCME-015-hack: Curator filing needs the judge; folders re-file on material change only
+# OCME-016-hack: ELLE works the record on her own schedule
 
-Repo `iamvolshi/bots`, branch `feat/curator-real-subjects`, cut from main d2583ac. Merged into main (HEAD `848e1d4` is the OCME-015 work itself).
+Repo `iamvolshi/bots`, branch `feat/elle-background`, cut from main `ea0a1f7`. Not merged.
 
-## Filing rule
-- A named subject ("about X", "I like X") files EXPLICIT. It never waits on the judge.
-- An inferred word (4+ letters, 2+ distinct turns) files only when the judge says it is a subject. It then files GREY, "judged by <model>".
-- No judge, judge says no, or judge failed: the word waits. It is counted. It has no folder and no GREY standing.
-- Counting stays: opening 1, +1 per independent support, fact at 8-9. A count is not a folder: a word reaching fact by counting alone still needs the judge.
+## What changed
+- `bot/elle_worker.py` (new, ~150 lines). One thread watches the K-record size. The record moves past ELLE's marker and stays still for the debounce (5 s, `ELLE_DEBOUNCE_S`): one pass runs. The pass is `derive()` over the unprocessed turns, then `work_questions()`. Results go to the record and the lessons log as on a turn.
+- Marker: `processed_entries` in `elle-state.json`, next to the lessons log. A restart reads it and does not re-scan. No file (fresh boot): the marker is the current record size, so the seed is never scanned. A chat turn moves the marker past its own entries.
+- Model calls: only for new candidates (derive judges new ones only) and a non-empty open pile (reason() returns at once on an empty one). No candidates, no open questions: no call. A record that did not move: no pass.
+- Chat: background work never posts. The next turn's `elle_work` merges what passes opened/closed/changed since the last turn. Same four keys. `/lessons` and `/questions` read current state, no new endpoint.
+- `boot_connector(..., elle_debounce_s=)` starts the worker; `main()` passes 5.0. Tests and the Discord path start none.
+- Untouched: record format, seed KIDs 1-29, 0-9 scale, model routing, derive rules, question folder shape, Discord bot. No model id in code. No keep-alive.
 
-## Re-file rule (`curator.is_material`)
-A folder re-files only on one of: a new question instance, a shade-band change (bands 1-3, 4-7, 8-9), a status change. A mention or an opinion inside its band does not. A re-file still appends a new entry that supersedes the old one.
+## Seed-gate choice: mirror-only
+`elle-lessons.jsonl` and `elle-state.json` are in `MIRROR_ONLY_FILES`. The mirror carries them and `restore_record` brings them back (`MIRRORED_FILES`). `SEED_FILES` and `seed_live_record` are unchanged: a seed with no lessons log still seeds, and a missing log at boot is an empty pile. Pinned by `test_a_fresh_boot_seeds_from_the_seed_dir_with_no_lessons_log`.
 
-## Judge fallback change
-Before: a failed judge (or no judge) kept every inferred word as a GREY folder, "not judged". Now: it files nothing. The reason ("not judged (no judge configured)", "not judged (<model> failed: TierFailed: tier N: cause)", or "judged by <model>: not a subject") is returned by `weigh()` and held in `CuratorWorker.waiting` (word -> reason). There is no case file for a waiting word, so that is where the reason lives.
+## Tests (`tests/test_elle_background.py`, 7)
+1. Turn written straight to the record, no /chat: lesson on the next pass (and the real thread does it by itself).
+2. No record change: 0 passes, judge and reasoner never called. A turn with no candidate: a pass, still no call.
+3. Burst of 3 turns inside the window: one pass.
+4. Restart on a wiped disk: log, marker, held pile and open question restored; judge not asked again.
+5. Next chat turn's `elle_work.opened` carries the background question, once.
+6. Fresh seed with no lessons log boots with an empty pile.
+Mutation check: dropping the log from the mirror list fails 4; dropping the merge fails 5. 1-3 need the worker, so they fail without it.
+Full suite: 422 passed, 2 skipped (main: 415 + 2). ELLE, Curator, dog tests pass.
 
-## Tests
-- `tests/test_curator.py`: 41 passed. The six named tests were rewritten, not deleted. Four related tests had to follow (failed-tier tests, long cause, connector broken-judge).
-- 9 new tests: no judge, judge no, judge yes, named without judge, failed judge records reason, mention-only no re-file, question re-files, band change re-files, status change re-files.
-- Without the fix (old source, shims for the new names): 19 of 41 fail.
-- Full suite: 415 passed, 2 skipped (was 406 + 2). Dog test and ELLE tests pass.
-
-## Local before / after
-11 chat turns, repeated creature, fire, Victor, plus a dog thread, through `boot_connector` with no judge:
-
-| | Main d2583ac | This branch |
-|---|---|---|
-| Folder entries | 14 | 3 |
-| Word folders (creature, fire, victor) | 10 | 0 |
-| dog entries | 3 | 2 (two questions) |
-| waiting | n/a | creature, fire, victor: "not judged (no judge configured)" |
+## Local proof
+`_proof/elle-background/local-run.txt`. Two turns written to the record, no chat. After 0.7 s `/lessons` shows "Darren loves prog rock", `/questions` shows the correction question, 1 pass. The next turn's `elle_work.opened` lists that question.
 
 ## Unproven
-- Live Render behaviour. It waits for Darren's deploy.
-- A real NIM judge yes/no run. Tests use doubles.
-- `waiting` is in memory only. It is not shown in /entries or any endpoint.
+Live Render run (waits for Darren's deploy), Postgres mirror of the two new files (memory double only), a real NIM judge/reasoner pass.
 
-## Follow-up
-The case-crawler skill's inferred-word rule still says counting makes a GREY case. Not edited here. Its rule should match this change.
+## Limits
+The pass holds the connector lock, so a chat turn can wait on a judge call (up to about 20 s). A candidate whose judge call failed is not retried in the background; the next chat turn re-derives it. Any record growth (a Curator filing) triggers a pass, which calls the reasoner when questions are open.

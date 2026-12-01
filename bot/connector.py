@@ -91,6 +91,7 @@ from .config import ConfigError, Route, load_dotenv, REGISTERS
 from .engines import EngineLoop
 from .engines import curator
 from .curator_worker import CuratorWorker
+from .elle_worker import STATE_FILE as ELLE_STATE_FILE, ElleWorker
 from .record_store import RecordMirror, restore as restore_record, store_from_env
 from .engines.erie import ErieResult
 from .engines.katie import FOLDER_PREFIX, KIDMAP_FILE, SUBJECT_REGRADE, KatieError, KatieRecord
@@ -217,6 +218,8 @@ class Connector:
 
     # The record's durable copy (record_store); None: local files only.
     mirror: RecordMirror | None = None
+    # ELLE's background worker (elle_worker); None: she works on turns only.
+    elle_worker: ElleWorker | None = None
 
     def __post_init__(self) -> None:
         self.curator = CuratorWorker(self.loop, self.lock, judge=self.curator_judge)
@@ -462,8 +465,8 @@ class Connector:
             ) from None
         voice = mask.voice_for(register)
         # No transcript to the model (Darren, Nov 29): the model gets
-        # only the engine block — ERIE's retrieved hits, with
-        # provenance and each voice named — never the raw turns. The
+        # only the engine block â€” ERIE's retrieved hits, with
+        # provenance and each voice named â€” never the raw turns. The
         # transcript is how one voice echoed another's words as its
         # own. The record still holds every turn; ERIE is how the
         # model reads it.
@@ -506,6 +509,17 @@ class Connector:
         elle_work = self.loop.last_question_work
         if elle_work is None:
             elle_work = {"opened": [], "closed": [], "reasoned": 0, "changed": []}
+        if self.elle_worker is not None:
+            # What she did on her own since the last turn rides this turn's
+            # report (same shape); the marker moves past this turn's entries.
+            bg = self.elle_worker.take()
+            elle_work = {
+                "opened": bg["opened"] + elle_work["opened"],
+                "closed": bg["closed"] + elle_work["closed"],
+                "reasoned": bg["reasoned"] + elle_work["reasoned"],
+                "changed": bg["changed"] + elle_work["changed"],
+            }
+            self.elle_worker.mark()
         return {
             "message": message,
             # The provider + model that actually served this turn.
@@ -740,8 +754,15 @@ def model_reply_fn() -> ReplyFn:
 # The novel seed (scripts/ingest_frankenstein.py): copied into an empty
 # live data dir on boot. The record files must travel together; the tick
 # file keeps TEMPE moving forward past the seeded chapters.
+# Seconds the record stays still before ELLE's background pass runs.
+ELLE_DEBOUNCE_S = 5.0
 SEED_DIR = Path(__file__).resolve().parent.parent / "seeds" / "frankenstein"
 SEED_FILES = ("k-record.jsonl", "katie-state.json", "tempe-state.json", KIDMAP_FILE)
+# Carried by the record mirror and brought back by restore, but NOT a seed
+# file: seed_live_record requires only SEED_FILES, so a seed with no lessons
+# log still seeds, and a missing log at boot is an empty pile (OCME-016-hack).
+MIRROR_ONLY_FILES = ("elle-lessons.jsonl", ELLE_STATE_FILE)
+MIRRORED_FILES = SEED_FILES + MIRROR_ONLY_FILES
 
 
 def seed_live_record(data_dir: Path, seed_dir: Path = SEED_DIR) -> bool:
@@ -767,10 +788,12 @@ def boot_connector(
     elle_reasoner: Callable[[str], str] | None = None,
     curator_judge: object | None = None,
     record_store: object | None = None,
+    elle_debounce_s: float | None = None,
 ) -> Connector:
     """Boot ONE loop on `data_dir` for all `masks`. The loop holds no
     voice. `elle_judge` judges ELLE's lesson candidates (None: rules-only).
     `record_store` keeps a durable copy of the record files (record_store).
+    `elle_debounce_s` starts ELLE's background worker (None: no worker).
     Raises KatieError on a tampered record: fail closed."""
     masks = (masks,) if isinstance(masks, Persona) else tuple(masks)
     log = logger or logging.getLogger("connector")
@@ -784,12 +807,17 @@ def boot_connector(
     connector = Connector(masks=masks, loop=loop, reply_fn=reply_fn, resolve=resolve,
                           curator_judge=curator_judge)
     if record_store is not None:
-        connector.mirror = RecordMirror(data_dir, record_store, connector.lock, SEED_FILES)
+        connector.mirror = RecordMirror(data_dir, record_store, connector.lock, MIRRORED_FILES)
     # Curator files the user's subjects once the record is in: the seed is
     # corpus, never a subject, so a fresh boot files no folder.
     filed = connector.curator_file()
     log.info("curator boot: filed=%d refiled=%d skipped=%d",
              filed["filed"], filed["refiled"], filed["skipped"])
+    if elle_debounce_s is not None:
+        with connector.lock:
+            connector.elle_worker = ElleWorker(loop, connector.lock, debounce_s=elle_debounce_s)
+        connector.elle_worker.on_pass = connector._mirror
+        connector.elle_worker.start()
     return connector
 
 
@@ -823,7 +851,7 @@ def main(argv: list[str] | None = None) -> int:
     record_store = None
     try:
         record_store = store_from_env()
-        if record_store is not None and restore_record(data_dir, record_store, SEED_FILES):
+        if record_store is not None and restore_record(data_dir, record_store, MIRRORED_FILES):
             print(f"k-record restored from the record store into {data_dir}", flush=True)
     except Exception as exc:
         record_store = None
@@ -863,7 +891,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         connector = boot_connector(masks, data_dir, no_model, logger, elle_judge=elle_judge,
                                    elle_reasoner=elle_reasoner, curator_judge=curator_judge,
-                                   record_store=record_store)
+                                   record_store=record_store, elle_debounce_s=ELLE_DEBOUNCE_S)
     except KatieError as exc:
         print(f"k-record error: {exc}", file=sys.stderr)
         return 3
@@ -899,6 +927,8 @@ def main(argv: list[str] | None = None) -> int:
         # A filing in flight gets a few seconds to land; a stuck judge
         # does not hold the shutdown (the thread is a daemon).
         connector.curator.wait_idle(5.0)
+        if connector.elle_worker is not None:
+            connector.elle_worker.stop()
         with connector.lock:
             connector.loop.exit_append("connector shutdown")
         if connector.mirror is not None:
