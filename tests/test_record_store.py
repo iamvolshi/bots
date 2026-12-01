@@ -216,3 +216,45 @@ def test_only_folder_entries_carry_case_file(tmp_path):
     for e in c.entries():
         assert ("case_file" in e) == e["subject"].startswith("curator-folder-"), e["subject"]
     assert curator.latest_folders(c.loop.katie)["dog"]
+
+
+def test_the_store_never_prepares_statements():
+    """Supabase's transaction pooler reuses backends across sessions, so
+    psycopg's server-side prepared statements collide by name
+    (DuplicatePreparedStatement) and every mirror write fails. The
+    store's connection must prepare nothing."""
+    import sys
+    import types
+
+    import bot.record_store as rs
+
+    seen: dict = {}
+
+    class FakeConn:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def execute(self, *a, **k):
+            return []
+
+        def commit(self):
+            pass
+
+    def fake_connect(url, **kwargs):
+        seen.update(kwargs)
+        return FakeConn()
+
+    real_psycopg = sys.modules.get("psycopg")
+    sys.modules["psycopg"] = types.SimpleNamespace(connect=fake_connect)
+    try:
+        rs.PostgresStore("postgresql://example.invalid/db")
+    finally:
+        if real_psycopg is None:
+            sys.modules.pop("psycopg", None)
+        else:
+            sys.modules["psycopg"] = real_psycopg
+    assert seen.get("prepare_threshold", "missing") is None
+    assert seen.get("connect_timeout") == 15

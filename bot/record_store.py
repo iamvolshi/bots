@@ -61,7 +61,12 @@ class PostgresStore:
     def __init__(self, url: str, connect: Callable | None = None) -> None:
         if connect is None:
             import psycopg
-            connect = lambda: psycopg.connect(url, connect_timeout=15)  # noqa: E731
+            # No server-side prepared statements: Supabase's transaction
+            # pooler reuses backends across sessions, so a prepared
+            # statement name collides (DuplicatePreparedStatement) and
+            # every mirror write fails. Plain queries pool cleanly.
+            connect = lambda: psycopg.connect(  # noqa: E731
+                url, connect_timeout=15, prepare_threshold=None)
         self._connect = connect
         with self._connect() as conn:
             conn.execute(SCHEMA)
