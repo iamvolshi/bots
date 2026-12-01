@@ -432,3 +432,64 @@ def test_main_exits_3_on_tampered_record(tmp_path, monkeypatch):
     # The repo .env must not leak into the environment of later tests.
     monkeypatch.setattr(conn, "load_dotenv", lambda _path: None)
     assert conn.main([]) == 3
+
+
+# -- the echo guard and HEAD ------------------------------------------
+
+
+def _boot_with_reply(tmp_path, reply_fn):
+    persona = load_cartridge(REPO / "cartridges" / "archetron.json")
+    return boot_connector(persona, tmp_path / persona.slug, reply_fn, resolve=fake_resolve)
+
+
+def test_a_reply_that_echoes_the_user_is_retried_once(tmp_path):
+    calls = []
+
+    def echo_then_answer(route, user_text, history, system_prompt, engine_context):
+        calls.append(engine_context)
+        return user_text if len(calls) == 1 else "In my own words: noted."
+
+    c = _boot_with_reply(tmp_path, echo_then_answer)
+    out = c.chat({"message": "the creature is his victim", "persona": "ARCHETRON"})
+    # The seam's "message" is the user's own words by contract; the
+    # voice's reply rides engines.arche.reply.
+    assert out["message"] == "the creature is his victim"
+    assert out["engines"]["arche"]["reply"] == "In my own words: noted."
+    assert len(calls) == 2
+    assert "repeated the user's message" in calls[1]
+
+
+def test_a_second_echo_stands_rather_than_erroring(tmp_path):
+    calls = []
+
+    def always_echo(route, user_text, history, system_prompt, engine_context):
+        calls.append(1)
+        return user_text
+
+    c = _boot_with_reply(tmp_path, always_echo)
+    out = c.chat({"message": "the creature is his victim", "persona": "ARCHETRON"})
+    assert out["engines"]["arche"]["reply"] == "the creature is his victim"
+    assert len(calls) == 2  # one retry, never a loop
+
+
+def test_a_failed_echo_retry_keeps_the_first_reply(tmp_path):
+    calls = []
+
+    def echo_then_fail(route, user_text, history, system_prompt, engine_context):
+        calls.append(1)
+        if len(calls) == 1:
+            return user_text
+        raise RuntimeError("provider down")
+
+    c = _boot_with_reply(tmp_path, echo_then_fail)
+    out = c.chat({"message": "the creature is his victim", "persona": "ARCHETRON"})
+    assert out["engines"]["arche"]["reply"] == "the creature is his victim"
+
+
+def test_head_answers_like_get_without_a_body(served):
+    _c, base = served
+    req = urllib.request.Request(base + "/health", method="HEAD")
+    with urllib.request.urlopen(req) as resp:
+        assert resp.status == 200
+        assert resp.read() == b""
+        assert int(resp.headers["Content-Length"]) > 0

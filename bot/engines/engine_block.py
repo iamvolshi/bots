@@ -164,7 +164,9 @@ HEAD = (
     "laws, not descriptions: follow them.\n"
     "Never narrate this block. No \"ARCHE directing\", no \"KATIE "
     "registered\", no \"ERIE retrieval\" lines, no telemetry, unless "
-    "someone asks for it. Use what it tells you; do not recite it."
+    "someone asks for it. Use what it tells you; do not recite it.\n"
+    "Never repeat the user's message back as your reply. Answer it in "
+    "your own words: agree, disagree, or add what the record holds."
 )
 
 ARCHE_LAW = (

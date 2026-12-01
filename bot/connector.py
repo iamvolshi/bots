@@ -180,6 +180,15 @@ def is_live_at(record: KatieRecord, at_ms: int) -> bool:
     return record.tek_t * 1000 <= at_ms
 
 
+def _is_echo(reply: str, message: str) -> bool:
+    """The reply is the user's own message handed back: same words,
+    ignoring case, spacing, and edge punctuation."""
+    def norm(text: str) -> str:
+        return " ".join(text.casefold().split()).strip(" .!?,;:\"'")
+    r, m = norm(reply), norm(message)
+    return bool(m) and r == m
+
+
 def ask_result(question: str, erie: ErieResult) -> dict:
     """An ERIE result as a seam AskResult."""
     hits = erie.hits if erie.found else []
@@ -491,6 +500,24 @@ class Connector:
                 502, "model call failed (see the connector log); "
                 "the message was recorded, no reply was"
             ) from exc
+        if _is_echo(reply, message):
+            # A voice that hands the user's own words back has not
+            # answered (Mercury did this live, Dec 1). One retry with
+            # the echo named; a second echo stands rather than an
+            # error, and the log says so.
+            logging.getLogger("connector").warning(
+                "reply echoed the user's message; retrying once")
+            try:
+                retry = self.reply_fn(
+                    route, message, [], voice,
+                    ctx.to_text() + "\n\nYour previous draft repeated the "
+                    "user's message word for word. Answer in your own "
+                    "voice; do not repeat their words.")
+                if not _is_echo(retry, message):
+                    reply = retry
+            except Exception as exc:
+                logging.getLogger("connector").warning(
+                    "echo retry failed: %s", exc)
         reply = reply[: mask.max_reply_chars]
         lessons_in_prompt = list(ctx.lessons)
         new_lessons = self.loop.record_reply(
@@ -674,22 +701,23 @@ def make_handler(
                 self.send_header("Access-Control-Allow-Origin", origin)
                 self.send_header("Vary", "Origin")
 
-        def _send(self, status: int, payload: object) -> None:
+        def _send(self, status: int, payload: object, head: bool = False) -> None:
             data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
             self._cors()
             self.end_headers()
-            self.wfile.write(data)
+            if not head:
+                self.wfile.write(data)
 
-        def _run(self, method: str) -> None:
+        def _run(self, method: str, head: bool = False) -> None:
             if not hosting.host_allowed(self.headers.get("Host"), bound_to):
-                self._send(403, {"error": "host not allowed: call the connector at 127.0.0.1 or localhost"})
+                self._send(403, {"error": "host not allowed: call the connector at 127.0.0.1 or localhost"}, head)
                 return
             if not origin_allowed(self.headers.get("Origin")):
                 self._send(403, {"error": "origin not allowed: the connector serves loopback pages "
-                                 "and CONNECTOR_ALLOW_ORIGINS only"})
+                                 "and CONNECTOR_ALLOW_ORIGINS only"}, head)
                 return
             body = None
             if method == "POST":
@@ -698,30 +726,35 @@ def make_handler(
                 except ValueError:
                     length = -1
                 if length < 0:
-                    self._send(400, {"error": "bad Content-Length"})
+                    self._send(400, {"error": "bad Content-Length"}, head)
                     return
                 if length > MAX_BODY_BYTES:
-                    self._send(413, {"error": f"request body over {MAX_BODY_BYTES} bytes"})
+                    self._send(413, {"error": f"request body over {MAX_BODY_BYTES} bytes"}, head)
                     return
                 raw = self.rfile.read(length) if length else b""
                 try:
                     body = json.loads(raw.decode("utf-8")) if raw else {}
                 except ValueError:
-                    self._send(400, {"error": "request body is not JSON"})
+                    self._send(400, {"error": "request body is not JSON"}, head)
                     return
                 if not isinstance(body, dict):
-                    self._send(400, {"error": "request body must be a JSON object"})
+                    self._send(400, {"error": "request body must be a JSON object"}, head)
                     return
             try:
-                self._send(200, connector.handle(method, self.path, body))
+                self._send(200, connector.handle(method, self.path, body), head)
             except ConnectorError as exc:
-                self._send(exc.status, exc.body)
+                self._send(exc.status, exc.body, head)
             except Exception:  # a bug: still answer in words
                 logging.getLogger("connector").exception("connector failed")
-                self._send(500, {"error": "connector failed (see the connector log)"})
+                self._send(500, {"error": "connector failed (see the connector log)"}, head)
 
         def do_GET(self) -> None:  # noqa: N802
             self._run("GET")
+
+        def do_HEAD(self) -> None:  # noqa: N802
+            # Health probes ask with HEAD; answer as GET would, body
+            # withheld, instead of the base class's 501.
+            self._run("GET", head=True)
 
         def do_POST(self) -> None:  # noqa: N802
             self._run("POST")
