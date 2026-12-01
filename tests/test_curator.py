@@ -86,6 +86,20 @@ def test_i_am_tired_names_nobody(tmp_path):
     assert named_in("My name is Darren Hall")[0] == ("darren", "Darren Hall", "mention")
 
 
+def test_any_introduced_name_files_that_person(tmp_path):
+    """Nothing is locked to one name: whoever introduces themselves
+    becomes the object, under the name they gave."""
+    loop = seeded_loop(tmp_path)
+    say(loop, "My name is Priya")
+    report = curator.file_record(loop.katie, loop.tempe)
+    assert [(f.subject, f.action, f.status) for f in report] == [("priya", "filed", EXPLICIT)]
+    assert newest(loop.katie, "priya").subject == "curator-folder-priya"
+    # A later introduction supersedes the speaker: the newest name stands.
+    say(loop, "call me Sam")
+    curator.file_record(loop.katie, loop.tempe)
+    assert set(curator.latest_folders(loop.katie)) == {"priya", "sam"}
+
+
 def test_a_question_about_the_dog_files_a_dog_folder(tmp_path):
     loop = seeded_loop(tmp_path)
     t = say(loop, "Tell me about Frankenstein's dog?")

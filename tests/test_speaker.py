@@ -219,6 +219,26 @@ def test_a_stated_name_names_the_speaker_from_the_record(tmp_path):
     assert "answer with the name" in ctx2.to_text()
 
 
+def test_the_record_names_whoever_introduced_themselves(tmp_path):
+    """The speaker line follows the record, not a hardcoded name: a
+    different introduction names a different speaker."""
+    from bot.engines import EngineLoop
+
+    loop = EngineLoop(data_dir=tmp_path / "entity")
+    loop.boot()
+    ctx = loop.run(
+        user_text="My name is Priya",
+        channel_id=1,
+        trigger="connector",
+        author_name="Audit UI",
+        self_name="Frankenstein",
+        self_description="the creature",
+        register="young-frankenstein",
+    )
+    assert "SPEAKING TO YOU NOW: Priya." in ctx.to_text()
+    assert "The record names the speaker: Priya." in ctx.to_text()
+
+
 def test_resumed_history_keeps_speaker(tmp_path):
     from bot.engines import EngineLoop
 
