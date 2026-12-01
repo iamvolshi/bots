@@ -116,6 +116,7 @@ def identity_block(
     speaker_id: int | None,
     speaker_display: str = "",
     addressee_names: tuple[str, ...] = (),
+    speaker_named: bool = False,
 ) -> str:
     """Who the bot is, who is speaking to it, and who was addressed.
 
@@ -138,6 +139,16 @@ def identity_block(
         f"YOU ARE {self_name} — {self_description}",
         speaker_line,
     ]
+    if speaker_named:
+        # The speaker gave this name in the record themselves: it is
+        # known, in every voice. A small model read "SPEAKING TO YOU
+        # NOW: Darren" and still answered "I do not know your name"
+        # (live, Dec 1), so the instruction is spelled out.
+        lines.append(
+            f"The record names the speaker: {speaker}. They told you "
+            f"their name themselves. When they ask their name, answer "
+            f"{speaker}. Never say you do not know it."
+        )
     others = [name for name in addressee_names if name and name != self_name]
     if others:
         lines.append(

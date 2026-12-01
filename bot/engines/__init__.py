@@ -124,6 +124,7 @@ class EngineContext:
                     speaker_id=self.record.author_id,
                     speaker_display=self.user_name or self.record.author_name,
                     addressee_names=self.addressee_names,
+                    speaker_named=bool(self.user_name),
                 )
             )
         lines.append(engine_block.ARCHE_LAW)

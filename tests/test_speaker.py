@@ -203,6 +203,7 @@ def test_a_stated_name_names_the_speaker_from_the_record(tmp_path):
         register="book",
     )
     assert "SPEAKING TO YOU NOW: Darren." in ctx.to_text()
+    assert "The record names the speaker: Darren." in ctx.to_text()
     assert "Audit UI" not in ctx.to_text().split("SPEAKING TO YOU NOW")[1].splitlines()[0]
     # Another voice, a later turn: the record still names him.
     ctx2 = loop.run(
