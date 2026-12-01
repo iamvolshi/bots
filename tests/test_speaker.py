@@ -239,6 +239,36 @@ def test_the_record_names_whoever_introduced_themselves(tmp_path):
     assert "The record names the speaker: Priya." in ctx.to_text()
 
 
+def test_stated_facts_reach_every_voice_from_the_record(tmp_path):
+    """The record is the CRM: a fact stated once rides every later
+    voice's block, in the speaker's words, with its turn KID."""
+    from bot.engines import EngineLoop
+
+    loop = EngineLoop(data_dir=tmp_path / "entity")
+    loop.boot()
+    loop.run(
+        user_text="My name is Darren. My dog is named Idgy.",
+        channel_id=1, trigger="connector", author_name="Audit UI",
+        self_name="Frankenstein", self_description="the creature", register="book",
+    )
+    ctx = loop.run(
+        user_text="What is my dog's name?",
+        channel_id=1, trigger="connector", author_name="Audit UI",
+        self_name="Frankenstein", self_description="the creature",
+        register="young-frankenstein",
+    )
+    text = ctx.to_text()
+    assert "KNOWN ABOUT DARREN" in text
+    assert '"My dog is named Idgy" (turn KID' in text
+    # A transient state never enters the known facts.
+    ctx2 = loop.run(
+        user_text="I am tired",
+        channel_id=1, trigger="connector", author_name="Audit UI",
+        self_name="Frankenstein", self_description="the creature", register="movie",
+    )
+    assert "tired" not in ctx2.to_text().split("KNOWN ABOUT")[1].split("ARCHE")[0]
+
+
 def test_resumed_history_keeps_speaker(tmp_path):
     from bot.engines import EngineLoop
 

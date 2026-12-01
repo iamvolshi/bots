@@ -100,6 +100,49 @@ def test_any_introduced_name_files_that_person(tmp_path):
     assert set(curator.latest_folders(loop.katie)) == {"priya", "sam"}
 
 
+def test_self_disclosures_catalog_on_the_person_and_name_their_objects(tmp_path):
+    """Darren, Dec 1: any input that gives information about the user
+    gets figured out instantly and cataloged. The person is the CRM's
+    central object; a fact a turn states files on their folder, and a
+    thing the fact names files as its own object."""
+    loop = seeded_loop(tmp_path)
+    say(loop, "My name is Darren")
+    dog_turn = say(loop, "My dog is named Idgy")
+    say(loop, "I live in North Carolina and I play drums")
+    curator.file_record(loop.katie, loop.tempe)
+    latest = curator.latest_folders(loop.katie)
+    assert set(latest) == {"darren", "idgy"}
+    profile = latest["darren"].content
+    assert "stated My dog is named Idgy" in profile
+    assert "stated I live in North Carolina and I play drums" in profile
+    kid = loop.katie.kid_number(dog_turn.kid)
+    assert f"(turn KID {kid}, {dog_turn.event_id})" in latest["idgy"].content
+
+
+def test_facts_before_a_name_file_under_user_then_the_name_carries_them(tmp_path):
+    loop = seeded_loop(tmp_path)
+    say(loop, "I work at Acme Corp")
+    curator.file_record(loop.katie, loop.tempe)
+    assert set(curator.latest_folders(loop.katie)) == {"user", "acme-corp"}
+    say(loop, "My name is Priya")
+    curator.file_record(loop.katie, loop.tempe)
+    priya = newest(loop.katie, "priya").content
+    assert "stated I work at Acme Corp" in priya
+
+
+def test_transient_states_are_not_facts(tmp_path):
+    from bot.engines.curator_cases import self_facts_in
+
+    assert self_facts_in("I am tired") == []
+    assert self_facts_in("I have a headache") == []
+    assert self_facts_in("I have a question") == []
+    assert self_facts_in("I am going to bed") == []
+    assert self_facts_in("Do you know my name?") == []
+    facts = self_facts_in("I live in Raleigh. I am a drummer.")
+    assert [s for s, _ in facts] == ["I live in Raleigh", "I am a drummer"]
+    assert self_facts_in("My dog is named Idgy")[0][1] == [("idgy", "Idgy")]
+
+
 def test_a_question_about_the_dog_files_a_dog_folder(tmp_path):
     loop = seeded_loop(tmp_path)
     t = say(loop, "Tell me about Frankenstein's dog?")

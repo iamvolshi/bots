@@ -183,6 +183,76 @@ def stated_name(text: str) -> str | None:
     return None
 
 
+# Self-disclosures: durable facts the user states about themselves
+# (Darren, Dec 1: "any input from the user that gives information about
+# the user needs to instantly figure that shit out. Catalog it."). The
+# person is the CRM's central object; a stated fact files on their
+# folder the same pass, and a thing the fact names (a dog, an employer)
+# files as its own object. Conservative by design: transient states
+# ("I am tired", "I have a headache") are not facts about a person.
+_TRANSIENT = frozenset("""
+bit little lot mess wreck tired hungry sorry happy sad fine ok okay busy
+late ready here back going looking trying thinking wondering asking saying
+talking joking kidding headache cold fever question idea problem minute
+second feeling dream cough flu pain cramp
+""".split())
+
+_RELATIONS = r"(?:dog|cat|wife|husband|partner|son|daughter|brother|sister|mom|dad|mother|father|friend|boss|band|company)"
+_FACT_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"\bI (?:live|work|grew up|was born|am from|come from|moved to|moved)\b", re.I),
+    re.compile(r"\bI(?:'m| am) \d{1,3}\b"),
+    re.compile(r"\bI turned \d{1,3}\b", re.I),
+    re.compile(r"\bmy birthday is\b", re.I),
+    re.compile(r"\bI (?:play|drive|own|study|teach|build|collect|ride)\b", re.I),
+    re.compile(r"\bI run (?:a|an|the|my|every|daily|on)\b", re.I),
+    re.compile(r"\bI have (?:a|an) ([a-z]+)", re.I),
+)
+_ROLE = re.compile(r"\bI(?:'m| am) (?:a|an) ([a-z][a-z'-]*)", re.I)
+_NAMED_RELATION = re.compile(
+    r"\bmy " + _RELATIONS + r" (?:is )?(?:named |called )?(?-i:([A-Z][a-z]+))", re.I)
+_WORK_ORG = re.compile(r"\bI work (?:at|for) ([A-Z][\w&'.]*(?: [A-Z][\w&'.]*)*)")
+
+
+def _sentence_around(text: str, start: int, end: int) -> str:
+    """The sentence a match sits in, trimmed: the fact in the user's words."""
+    lo = max(text.rfind(c, 0, start) for c in ".?!") + 1
+    hi = len(text)
+    for c in ".?!":
+        at = text.find(c, end)
+        if at != -1:
+            hi = min(hi, at)
+    return " ".join(text[lo:hi].split())[:160]
+
+
+def self_facts_in(text: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Durable facts the user states about themselves in one turn:
+    (statement as said, named objects [(slug, said)])."""
+    out: list[tuple[str, list[tuple[str, str]]]] = []
+    seen: set[str] = set()
+
+    def take(m: re.Match[str], objects: list[tuple[str, str]]) -> None:
+        statement = _sentence_around(text, m.start(), m.end())
+        key = statement.lower()
+        if statement and key not in seen:
+            seen.add(key)
+            out.append((statement, objects))
+
+    for m in _NAMED_RELATION.finditer(text):
+        take(m, [(m.group(1).lower(), m.group(1))])
+    for m in _WORK_ORG.finditer(text):
+        got = name_subject(m.group(1))
+        take(m, [(got[0], got[1])] if got else [])
+    for rx in _FACT_PATTERNS:
+        for m in rx.finditer(text):
+            if m.lastindex and m.group(1).lower() in _TRANSIENT:
+                continue  # "I have a headache" is a state, not a fact
+            take(m, [])
+    for m in _ROLE.finditer(text):
+        if m.group(1).lower() not in _TRANSIENT:
+            take(m, [])
+    return out
+
+
 def named_in(text: str) -> list[tuple[str, str, str]]:
     """Every subject the user named in one turn: (slug, said, kind)."""
     out: list[tuple[str, str, str]] = []
@@ -241,7 +311,11 @@ def weigh(snap: Snapshot, judge: Judge | None = None) -> tuple[list[Case], dict[
     seen: dict[str, set[str]] = {}  # subject -> the words already counted (independence)
 
     def add(subject: str, record: KatieRecord, kind: str, said: str, named: bool) -> None:
-        said_key = " ".join(record.content.lower().split())
+        # Independence: the same words said again are not a second
+        # support. A fact's unit is its statement (one turn can state
+        # two facts); anything else counts by the turn's words.
+        said_key = (" ".join(said.lower().split()) if kind == "fact"
+                    else " ".join(record.content.lower().split()))
         if said_key in seen.setdefault(subject, set()):
             return  # the same words said again: not an independent support
         seen[subject].add(said_key)
@@ -253,6 +327,22 @@ def weigh(snap: Snapshot, judge: Judge | None = None) -> tuple[list[Case], dict[
     for t in turns:
         for slug, said, kind in named_in(t.content):
             add(slug, t, kind, said, True)
+    # Self-disclosures: durable facts about the speaker file on the
+    # person's folder (the CRM's central object), and a thing a fact
+    # names files as its own object. The person is the newest stated
+    # name, or "user" until they introduce themselves; when the name
+    # arrives, the name folder carries every fact said before it.
+    person = "user"
+    for t in turns:  # newest first: the current speaker's name
+        name = stated_name(t.content)
+        if name:
+            person = name.split()[0].lower().strip("'\"")
+            break
+    for t in turns:
+        for statement, objects in self_facts_in(t.content):
+            add(person, t, "fact", statement, True)
+            for slug, said in objects:
+                add(slug, t, "mention", said, True)
     # Inferred: a word the user keeps coming back to, across turns.
     counts: dict[str, list[KatieRecord]] = {}
     for t in turns:
@@ -318,7 +408,7 @@ def case_file(case: Case) -> str:
         lines.append(f"- Inferred: {case.judged}")
     lines += ["", "## Entries"]
     for i in case.instances:
-        what = {"question": "curious, asked about", "opinion": "opinion on", "mention": "mentioned"}[i.kind]
+        what = {"question": "curious, asked about", "opinion": "opinion on", "mention": "mentioned", "fact": "stated"}[i.kind]
         lines.append(f"- {i.date}: {what} {i.said} (turn KID {i.kid}, {i.event_id})")
     asked = [i for i in case.instances if i.kind == "question"]
     if asked:

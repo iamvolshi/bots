@@ -98,6 +98,10 @@ class EngineContext:
     # The name the user stated for themselves in the record, when they
     # have: the speaker is named from the record, not the channel label.
     user_name: str = ""
+    # Durable facts the speaker stated about themselves, newest first:
+    # (statement in their words, the turn's KID number). The record is
+    # the CRM; every model reads the same facts from the same block.
+    speaker_facts: tuple[tuple[str, int | None], ...] = ()
     # The KID number of this message (KATIE's kidmap); None = a legacy line.
     kid_number: int | None = None
     # KATIE's facts about each ERIE hit, by event id (KID number, subject, authority).
@@ -126,6 +130,19 @@ class EngineContext:
                     addressee_names=self.addressee_names,
                     speaker_named=bool(self.user_name),
                 )
+            )
+        if self.speaker_facts:
+            who = self.user_name or "the speaker"
+            facts = "\n".join(
+                f"- \"{statement}\" (turn KID {kid})" if kid is not None else f"- \"{statement}\""
+                for statement, kid in self.speaker_facts
+            )
+            lines.append(
+                f"KNOWN ABOUT {who.upper()} (facts they stated about "
+                f"themselves, in their words, from the record):\n{facts}\n"
+                "Use these plainly when they bear on the question. They "
+                "are known, not guesses; never say you do not know what "
+                "is listed here."
             )
         lines.append(engine_block.ARCHE_LAW)
         lines.append(
@@ -337,6 +354,7 @@ class EngineLoop:
             self_description=self_description,
             addressee_names=addressee_names,
             user_name=self._stated_user_name(),
+            speaker_facts=self._speaker_facts(),
             kid_number=self.katie.kid_number(record.kid),
             hit_meta=hit_meta,
         )
@@ -355,6 +373,29 @@ class EngineLoop:
                 if name:
                     return name
         return ""
+
+    def _speaker_facts(self, cap: int = 8) -> tuple[tuple[str, int | None], ...]:
+        """Facts the speaker stated about themselves, newest first.
+
+        Read from the turns directly (the Curator files the same facts
+        on the person's folder), so a fact is known the turn it is
+        said, in every voice, whatever model answers."""
+        from .curator_cases import self_facts_in
+
+        out: list[tuple[str, int | None]] = []
+        seen: set[str] = set()
+        for e in reversed(self.katie.entries()):
+            if e.subject != SUBJECT_TURN or e.role != "user":
+                continue
+            for statement, _objects in self_facts_in(e.content):
+                key = " ".join(statement.lower().split())
+                if key in seen:
+                    continue
+                seen.add(key)
+                out.append((statement, self.katie.kid_number(e.kid)))
+                if len(out) >= cap:
+                    return tuple(out)
+        return tuple(out)
 
     def record_reply(
         self,
