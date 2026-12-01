@@ -577,6 +577,9 @@ class Connector:
                         "subject": r.subject,
                         "entry_id": r.event_id,
                         "seated": True,
+                        # The entry's evidence rides the turn, so the feed
+                        # row never waits on a record read to name it.
+                        "evidence": ", ".join(str(e) for e in (r.evidence or [])),
                     }
                     for r in (ctx.record, reply_record)
                 ],

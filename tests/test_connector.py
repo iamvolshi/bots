@@ -113,6 +113,9 @@ def test_chat_shape_and_records_two_turns(served):
     # Each turn is a thing with its own KID number, in birth order.
     assert [k["kid"] for k in katie] == [1, 2]
     assert all(k["seated"] for k in katie)
+    # Each unit carries its entry's evidence as filed, so the feed row
+    # never waits on a record read to name it.
+    assert [k["evidence"] for k in katie] == [", ".join(r.evidence) for r in recs]
     assert [r.role for r in recs] == ["user", "assistant"]
 
 
