@@ -58,6 +58,34 @@ def newest(katie: KatieKernel, subject: str):
 # -- the dog (Darren's worked example) --------------------------------------------
 
 
+def test_a_stated_name_files_the_person_immediately(tmp_path):
+    """Darren, Dec 1: "my name should immediately be made an object. with
+    a KID and shit.. curator elle somebody". A name statement is a named
+    subject: the Curator files the person EXPLICIT on the next pass."""
+    loop = seeded_loop(tmp_path)
+    t = say(loop, "My name is Darren")
+    report = curator.file_record(loop.katie, loop.tempe)
+    assert [(f.subject, f.action, f.status) for f in report] == [("darren", "filed", EXPLICIT)]
+    folder = newest(loop.katie, "darren")
+    assert folder.subject == "curator-folder-darren"
+    assert loop.katie.kid_number(folder.kid) is not None  # born with its own KID
+    assert f"(turn KID {loop.katie.kid_number(t.kid)}, {t.event_id})" in folder.content
+    # Said again in other words, the same person: still one folder object.
+    say(loop, "I am Darren")
+    curator.file_record(loop.katie, loop.tempe)
+    assert list(curator.latest_folders(loop.katie)) == ["darren"]
+
+
+def test_i_am_tired_names_nobody(tmp_path):
+    from bot.engines.curator_cases import named_in, stated_name
+
+    assert stated_name("I am tired") is None
+    assert named_in("I am tired") == []
+    assert stated_name("Do you know my name?") is None
+    assert stated_name("call me Darren") == "Darren"
+    assert named_in("My name is Darren Hall")[0] == ("darren", "Darren Hall", "mention")
+
+
 def test_a_question_about_the_dog_files_a_dog_folder(tmp_path):
     loop = seeded_loop(tmp_path)
     t = say(loop, "Tell me about Frankenstein's dog?")

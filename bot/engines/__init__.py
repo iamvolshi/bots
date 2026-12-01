@@ -95,6 +95,9 @@ class EngineContext:
     self_name: str = ""
     self_description: str = ""
     addressee_names: tuple[str, ...] = ()
+    # The name the user stated for themselves in the record, when they
+    # have: the speaker is named from the record, not the channel label.
+    user_name: str = ""
     # The KID number of this message (KATIE's kidmap); None = a legacy line.
     kid_number: int | None = None
     # KATIE's facts about each ERIE hit, by event id (KID number, subject, authority).
@@ -119,7 +122,7 @@ class EngineContext:
                     self_name=self.self_name,
                     self_description=self.self_description,
                     speaker_id=self.record.author_id,
-                    speaker_display=self.record.author_name,
+                    speaker_display=self.user_name or self.record.author_name,
                     addressee_names=self.addressee_names,
                 )
             )
@@ -332,9 +335,25 @@ class EngineLoop:
             self_name=self_name,
             self_description=self_description,
             addressee_names=addressee_names,
+            user_name=self._stated_user_name(),
             kid_number=self.katie.kid_number(record.kid),
             hit_meta=hit_meta,
         )
+
+    def _stated_user_name(self) -> str:
+        """The name the user last stated for themselves, from the record.
+
+        The Curator files the same statement as a folder (the person as
+        an object with a KID); the speaker line reads the statement
+        itself, so the name is known the turn it is said."""
+        from .curator_cases import stated_name
+
+        for e in reversed(self.katie.entries()):
+            if e.subject == SUBJECT_TURN and e.role == "user":
+                name = stated_name(e.content)
+                if name:
+                    return name
+        return ""
 
     def record_reply(
         self,

@@ -162,9 +162,35 @@ def _date(record: KatieRecord) -> str:
     return datetime.fromtimestamp(record.tek_t, tz=timezone.utc).strftime("%Y-%m-%d")
 
 
+# "My name is Darren" / "call me Darren": the user names themselves. The
+# name is a subject the moment it is said, filed EXPLICIT like any named
+# subject, so the person is an object in the record with its own KID
+# (Darren, Dec 1: "my name should immediately be made an object").
+_NAME_IS = re.compile(r"\b(?:my name is|call me|name's)\s+(.+?)" + _END, re.IGNORECASE)
+# "I am Darren" / "I'm Darren": only a capitalized name counts, a proper
+# name, never "I am tired".
+_I_AM = re.compile(r"\bI(?:'m| am)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)")
+
+
+def stated_name(text: str) -> str | None:
+    """The name the user states for themselves in one turn, as said, or None."""
+    for rx in (_NAME_IS, _I_AM):
+        m = rx.search(text)
+        if m:
+            got = name_subject(m.group(1))
+            if got:
+                return got[1]
+    return None
+
+
 def named_in(text: str) -> list[tuple[str, str, str]]:
     """Every subject the user named in one turn: (slug, said, kind)."""
     out: list[tuple[str, str, str]] = []
+    name = stated_name(text)
+    if name:
+        # The person is the object: the folder takes the name they go by
+        # (its first word); the full words as said ride the instance.
+        out.append((name.split()[0].lower().strip("'\""), name, "mention"))
     for rx, kind in ((_OPINION, "opinion"), (_ABOUT, None)):
         for m in rx.finditer(text):
             got = name_subject(m.group(1))

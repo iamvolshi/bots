@@ -185,6 +185,39 @@ def test_engine_context_carries_speaker_and_self(tmp_path):
     assert "the maker" in ctx2.to_text()
 
 
+def test_a_stated_name_names_the_speaker_from_the_record(tmp_path):
+    """The connector's speaker label is generic ("Audit UI"); once the
+    user states their name, the record names them, in every voice's
+    block, the turn they say it and after (Darren, Dec 1)."""
+    from bot.engines import EngineLoop
+
+    loop = EngineLoop(data_dir=tmp_path / "entity")
+    loop.boot()
+    ctx = loop.run(
+        user_text="My name is Darren",
+        channel_id=1,
+        trigger="connector",
+        author_name="Audit UI",
+        self_name="Frankenstein",
+        self_description="the creature",
+        register="book",
+    )
+    assert "SPEAKING TO YOU NOW: Darren." in ctx.to_text()
+    assert "Audit UI" not in ctx.to_text().split("SPEAKING TO YOU NOW")[1].splitlines()[0]
+    # Another voice, a later turn: the record still names him.
+    ctx2 = loop.run(
+        user_text="Do you know my name?",
+        channel_id=1,
+        trigger="connector",
+        author_name="Audit UI",
+        self_name="Frankenstein",
+        self_description="the creature",
+        register="movie",
+    )
+    assert "SPEAKING TO YOU NOW: Darren." in ctx2.to_text()
+    assert "answer with the name" in ctx2.to_text()
+
+
 def test_resumed_history_keeps_speaker(tmp_path):
     from bot.engines import EngineLoop
 

@@ -127,9 +127,16 @@ def identity_block(
     A message must never reach the model without a speaker.
     """
     speaker = speaker_name(speaker_id, speaker_display)
+    entry = KNOWN_PERSONS.get(speaker_id) if speaker_id is not None else None
+    # A registry speaker carries who they are; anyone else is named
+    # plainly, never doubled ("Darren — Darren — someone in the server").
+    speaker_line = (
+        f"SPEAKING TO YOU NOW: {speaker} — {entry[1]}." if entry
+        else f"SPEAKING TO YOU NOW: {speaker}."
+    )
     lines = [
         f"YOU ARE {self_name} — {self_description}",
-        f"SPEAKING TO YOU NOW: {speaker} — {who_is(speaker_id, speaker_display)}.",
+        speaker_line,
     ]
     others = [name for name in addressee_names if name and name != self_name]
     if others:
